@@ -14,7 +14,7 @@ urlpatterns = [
     # ── Manager — Ops Queue ─────────────────────────────────────────────────
     path('ops/queue/',                    views.manager_queue,             name='manager_queue'),
     path('ops/approve/<int:job_id>/',     views.approve_job,               name='approve_job'),
-    path('ops/reject/<int:job_id>/',      views.reject_job,                name='reject_job'),
+    path('ops/delete/<int:job_id>/',      views.delete_job,                name='delete_job'),
 
     # ── Manager — Price Correction ───────────────────────────────────────────
     # GET  — swaps the card's lower section to show the inline edit form

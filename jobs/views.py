@@ -399,38 +399,31 @@ def approve_job(request: HttpRequest, job_id: int) -> HttpResponse:
 
 @manager_required
 @require_POST
-def reject_job(request: HttpRequest, job_id: int) -> HttpResponse:
+def delete_job(request: HttpRequest, job_id: int) -> HttpResponse:
     """
-    Rejects (cancels) a single PENDING_REVIEW job.
+    Soft-deletes a single PENDING_REVIEW job from the Ops Queue.
 
-    Identical contract to approve_job: empty 200 on success, 409 on a
-    state-machine violation. The driver's job disappears from their
-    dashboard via ActiveJobManager on next load (CANCELLED jobs remain
-    in the DB but are not soft-deleted — they appear with a Cancelled badge
-    on the driver's own history if we build that view later).
+    Replaces the old 'Reject' flow. The job is moved to the deletion bin
+    and disappears from all active dashboards, freeing up the load_id.
 
-    URL arg:
-        job_id  — integer PK of the Job to reject/cancel.
+    Returns an empty HTTP 200 body on success so HTMX can fade the card out.
     """
     job = get_object_or_404(Job, pk=job_id, status=JobStatus.PENDING_REVIEW)
 
-    try:
-        job.transition_to(
-            new_status=JobStatus.CANCELLED,
-            actor=request.user,
-            note="Rejected via Ops Queue.",
-        )
-    except ValidationError as exc:
-        logger.error(
-            "Manager %s failed to reject Job %s (pk=%s): %s",
-            request.user.username, job.load_id, job_id, exc,
-        )
-        return HttpResponse(str(exc), status=409)
+    if job.is_deleted:
+        return HttpResponse(status=200)
+
+    actor_name = request.user.get_full_name() or request.user.username
+    job.soft_delete(
+        actor=request.user,
+        note=f"Soft-deleted from Ops Queue by {actor_name}.",
+    )
 
     logger.info(
-        "Manager %s rejected Job %s (pk=%s).",
+        "Manager %s soft-deleted Job %s (pk=%s) from Ops Queue.",
         request.user.username, job.load_id, job_id,
     )
+    # Empty 200 — HTMX swaps the card to nothing, removing it from the DOM.
     return HttpResponse(status=200)
 
 
