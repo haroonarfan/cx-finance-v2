@@ -1,0 +1,188 @@
+{% comment %}
+   ─────────────────────────────────────────────────────────────────────────
+   _job_card.html  — Single job card partial
+   ─────────────────────────────────────────────────────────────────────────
+   Used in TWO contexts:
+     1. Initial render  — looped inside driver_dashboard.html via {% include %}
+     2. HTMX response   — returned by claim_job view and prepended to #job-list
+
+   Context variables:
+     job        — Job model instance
+     job_status — JobStatus enum (for comparisons)
+     is_new     — bool  (True when returned by HTMX — triggers slide-in anim)
+   ─────────────────────────────────────────────────────────────────────────
+   Business rule — hidden margins:
+     cx_price and price_variance are NEVER shown to drivers.
+     This card shows only driver_price ("My Price").
+{% endcomment %}
+
+{% load tz %}
+
+{# ── Status config (colour + label) ──────────────────────────────────────── #}
+{% with status=job.status %}
+
+
+<article
+  class="group relative flex flex-col rounded-xl border border-fleet-border
+         bg-fleet-surface shadow-card overflow-hidden
+         transition-all duration-200
+         hover:border-fleet-amber/30 hover:shadow-glow hover:bg-fleet-elevated
+         {% if is_new %}animate-slide-in{% endif %}"
+  aria-label="Job {{ job.load_id }}"
+>
+ 
+  {# Amber left-accent bar — reveals on hover #}
+  <div class="absolute inset-y-0 left-0 w-0.5 bg-fleet-amber
+              opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+  </div>
+ 
+  {# ── HEADER — Load ID left, status pill right ─────────────────────────── #}
+  <div class="flex items-center justify-between gap-3 px-5 pt-4 pb-3
+              border-b border-fleet-divider">
+ 
+    <div class="min-w-0">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-0.5">
+        Load ID
+      </p>
+      {# min-w-0 + truncate on the parent lets long IDs clip instead of overflow #}
+      <p class="font-mono font-500 text-fleet-amber text-base leading-none truncate">
+        {{ job.load_id }}
+      </p>
+    </div>
+ 
+    <span class="inline-flex flex-shrink-0 items-center px-2.5 py-1 rounded-full
+                 text-[11px] font-600 font-display tracking-wide text-white"
+          style="background-color: {% if status == 'CLAIMED' %}#6366f1
+                          {% elif status == 'PENDING_REVIEW' %}#f59e0b
+                          {% elif status == 'APPROVED'       %}#10b981
+                          {% elif status == 'CX_PAID'        %}#3b82f6
+                          {% elif status == 'READY_TO_PAY'   %}#8b5cf6
+                          {% elif status == 'PAID_OUT'       %}#059669
+                          {% else %}#ef4444{% endif %};"
+    >
+      {% if status == 'CLAIMED' %}Claimed
+      {% elif status == 'PENDING_REVIEW' %}Pending Review
+      {% elif status == 'APPROVED' %}Approved
+      {% elif status == 'CX_PAID' %}CX Paid
+      {% elif status == 'READY_TO_PAY' %}Ready to Pay
+      {% elif status == 'PAID_OUT' %}Paid Out
+      {% else %}Cancelled{% endif %}
+    </span>
+ 
+  </div>
+ 
+  {# ── BODY — company + route visualisation ─────────────────────────────── #}
+  <div class="flex-1 px-5 py-4 space-y-4">
+ 
+    {# Company name #}
+    <div>
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Company
+      </p>
+      <p class="text-sm text-fleet-text font-medium truncate">
+        {% if job.company_name %}
+          {{ job.company_name }}
+        {% else %}
+          <span class="text-fleet-faint italic text-xs">Pending CX sync</span>
+        {% endif %}
+      </p>
+    </div>
+ 
+    {# Route — vertical flow diagram: pickup ○ ── ■ dropoff #}
+    <div>
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+        Route
+      </p>
+ 
+      <div class="relative pl-5">
+ 
+        {# Vertical connector line drawn behind both stop indicators #}
+        <div class="absolute left-[7px] top-[10px] bottom-[10px] w-px bg-fleet-border"></div>
+ 
+        {# Pickup stop #}
+        <div class="relative flex items-start gap-3 mb-3">
+          <div class="flex-shrink-0 w-3.5 h-3.5 mt-0.5 rounded-full
+                      border-2 border-fleet-amber bg-fleet-surface ring-2 ring-fleet-bg">
+          </div>
+          <div class="min-w-0 pb-0.5">
+            <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-0.5">
+              From
+            </p>
+            <p class="text-xs text-fleet-text leading-snug break-words">
+              {% if job.pickup_location %}
+                {{ job.pickup_location }}
+              {% else %}
+                <span class="text-fleet-faint italic">Collection TBC</span>
+              {% endif %}
+            </p>
+          </div>
+        </div>
+ 
+        {# Dropoff stop #}
+        <div class="relative flex items-start gap-3">
+          <div class="flex-shrink-0 w-3.5 h-3.5 mt-0.5 rounded-sm
+                      bg-fleet-amber ring-2 ring-fleet-bg">
+          </div>
+          <div class="min-w-0">
+            <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-0.5">
+              To
+            </p>
+            <p class="text-xs text-fleet-text leading-snug break-words">
+              {% if job.dropoff_location %}
+                {{ job.dropoff_location }}
+              {% else %}
+                <span class="text-fleet-faint italic">Delivery TBC</span>
+              {% endif %}
+            </p>
+          </div>
+        </div>
+ 
+      </div>
+    </div>
+ 
+  </div>
+ 
+  {# ── FOOTER — My Price + right-side metadata ───────────────────────────── #}
+  <div class="px-5 py-3 border-t border-fleet-divider bg-fleet-bg/40
+              flex items-center justify-between gap-3 flex-wrap">
+ 
+    {# My Price — the ONLY financial figure shown to drivers #}
+    <div class="flex items-baseline gap-2">
+      <span class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest">
+        Price
+      </span>
+      <span class="font-mono font-600 text-fleet-text text-base">
+        £{{ job.driver_price|floatformat:2 }}
+      </span>
+    </div>
+ 
+    {# Right: auto-approved chip + claimed timestamp #}
+    <div class="flex items-center gap-2 flex-wrap justify-end">
+ 
+      {% if status == job_status.APPROVED and job.approved_by is None %}
+        <span class="inline-flex items-center gap-1 rounded px-2 py-0.5
+                     text-[10px] font-mono bg-emerald-500/10
+                     border border-emerald-500/25 text-emerald-400">
+          <svg class="w-2.5 h-2.5" xmlns="http://www.w3.org/2000/svg"
+               viewBox="0 0 20 20" fill="currentColor">
+            <path fill-rule="evenodd"
+                  d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
+                     01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
+                     7.48-9.817a.75.75 0 011.05-.143z"
+                  clip-rule="evenodd"/>
+          </svg>
+          Auto-approved
+        </span>
+      {% endif %}
+ 
+      <span class="text-[10px] font-mono text-fleet-muted whitespace-nowrap">
+        {% localtime on %}{{ job.claimed_at|date:"d M, H:i" }}{% endlocaltime %}
+      </span>
+ 
+    </div>
+ 
+  </div>
+ 
+</article>
+
+{% endwith %}

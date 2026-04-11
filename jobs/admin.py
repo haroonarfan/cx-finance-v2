@@ -378,7 +378,8 @@ class JobAdmin(SimpleHistoryAdmin):
                 days,
                 days,
             )
-        return format_html('<span style="color:#10b981;">✓</span>')
+        return format_html('<span style="color:#10b981;font-weight:600;" '
+                            'title="This item is active">{}</span>', 'Active')
 
 
 # =============================================================================
@@ -556,7 +557,8 @@ class DriverAdmin(SimpleHistoryAdmin):
             url = reverse('admin:auth_user_change', args=[obj.user_id])
             return format_html('<a href="{}">{}</a>', url, obj.user.username)
         return format_html(
-            '<span style="color:#9ca3af;font-style:italic;">No login</span>'
+            '<span style="color:#9ca3af;font-style:italic;">{}</span>',
+            'No login'
         )
 
     @admin.display(description='Open Jobs')

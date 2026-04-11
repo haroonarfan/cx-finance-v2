@@ -1,0 +1,322 @@
+{% extends "base.html" %}
+{% load tz %}
+
+{% block title %}My Jobs — FleetOps V2{% endblock %}
+
+{% block content %}
+
+{% comment %} 
+  ══════════════════════════════════════════════════════════════════════════
+   DRIVER DASHBOARD
+   Layout:
+     ┌──────────────────────────────────────────┐
+     │  Page header  (greeting + stats strip)   │
+     ├──────────────────────────────────────────┤
+     │  Claim a Job form                        │
+     ├──────────────────────────────────────────┤
+     │  Job list  (CSS Grid of _job_card.html)  │
+     └──────────────────────────────────────────┘
+   ══════════════════════════════════════════════════════════════════════════
+{% endcomment %}
+
+
+{# ── 1. Page header ────────────────────────────────────────────────────── #}
+<div class="mb-8">
+  <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+    <div>
+      <p class="text-[11px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Driver Portal
+      </p>
+      <h1 class="font-display font-700 text-2xl sm:text-3xl text-fleet-text leading-tight">
+        Good {% now "H" as hour %}{% if hour < 12 %}morning{% elif hour < 17 %}afternoon{% else %}evening{% endif %},
+        <span class="text-fleet-amber">{{ driver.display_name }}</span>
+      </h1>
+    </div>
+
+    {# Stats strip #}
+    <div class="flex items-center gap-3 flex-wrap">
+      {% with total=jobs|length %}
+
+      {# Active count — all non-terminal statuses #}
+      {% with active_count=jobs|length %}
+      <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg
+                  border border-fleet-border bg-fleet-surface">
+        <div class="w-2 h-2 rounded-full bg-fleet-amber animate-pulse"></div>
+        <span class="text-xs font-mono text-fleet-text">
+          <strong class="text-fleet-amber">{{ total }}</strong>
+          <span class="text-fleet-muted ml-1">total job{{ total|pluralize }}</span>
+        </span>
+      </div>
+      {% endwith %}
+
+      {% endwith %}
+    </div>
+  </div>
+</div>
+
+
+{# ── 2. Claim a Job form ────────────────────────────────────────────────── #}
+<section class="mb-8" aria-labelledby="claim-form-heading">
+
+  <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card overflow-hidden">
+
+    {# Form header #}
+    <div class="flex items-center gap-3 px-5 py-4 border-b border-fleet-divider">
+      {# Plus icon in amber circle #}
+      <div class="flex-shrink-0 w-8 h-8 rounded-full bg-fleet-amber/15
+                  border border-fleet-amber/30 flex items-center justify-center">
+        <svg class="w-4 h-4 text-fleet-amber" xmlns="http://www.w3.org/2000/svg"
+             viewBox="0 0 20 20" fill="currentColor">
+          <path d="M10.75 4.75a.75.75 0 00-1.5 0v4.5h-4.5a.75.75 0 000
+                   1.5h4.5v4.5a.75.75 0 001.5 0v-4.5h4.5a.75.75 0 000-1.5h-4.5v-4.5z"/>
+        </svg>
+      </div>
+      <div>
+        <h2 id="claim-form-heading"
+            class="font-display font-600 text-fleet-text text-sm leading-tight">
+          Claim a Job
+        </h2>
+        <p class="text-[11px] text-fleet-muted mt-0.5">
+          Enter the CX Load ID and pricing to log a completed job.
+        </p>
+      </div>
+    </div>
+
+    {# Form body #}
+    <div class="px-5 py-5">
+
+      {# ── Error slot — HTMX swaps _form_error.html in here on failure ── #}
+      <div id="claim-errors" class="mb-4 empty:hidden"></div>
+
+      {# ── The form itself ────────────────────────────────────────────── #}
+      {% comment %}
+        HTMX attributes explained:
+          hx-post        — POST to the claim_job URL
+          hx-target      — On success (2xx), prepend the returned card to #job-list
+          hx-swap        — afterbegin = new card slides in at the top of the list
+          hx-target-error — On 4xx/5xx, swap the error partial into #claim-errors
+          hx-indicator   — Show the global spinner in the nav during the request
+          hx-on::after-request — On success, reset the form fields
+      {% endcomment %}
+      <form
+        hx-post="{% url 'jobs:claim_job' %}"
+        hx-target="#job-list"
+        hx-swap="afterbegin"
+        hx-target-error="#claim-errors"
+        hx-indicator="#htmx-indicator"
+        hx-on::after-request="if(event.detail.successful) this.reset()"
+        novalidate
+      >
+        {% csrf_token %}
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+          {# Load ID #}
+          <div class="sm:col-span-1">
+            <label for="load_id"
+                   class="block text-[10px] font-mono text-fleet-muted
+                          uppercase tracking-widest mb-1.5">
+              Load ID <span class="text-fleet-amber">*</span>
+            </label>
+            <input
+              id="load_id"
+              type="text"
+              name="load_id"
+              placeholder="e.g. CX-123456"
+              required
+              autocomplete="off"
+              spellcheck="false"
+              class="w-full px-3 py-2.5 rounded-lg border border-fleet-border
+                     bg-fleet-bg text-fleet-text text-sm font-mono
+                     placeholder:text-fleet-faint
+                     focus:outline-none focus:border-fleet-amber
+                     focus:ring-1 focus:ring-fleet-amber/40
+                     transition-colors duration-150"
+            />
+          </div>
+
+          {# CX Price #}
+          <div>
+            <label for="cx_price"
+                   class="block text-[10px] font-mono text-fleet-muted
+                          uppercase tracking-widest mb-1.5">
+              CX Rate (£) <span class="text-fleet-amber">*</span>
+            </label>
+            <div class="relative">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2
+                           text-fleet-muted text-sm font-mono pointer-events-none">
+                £
+              </span>
+              <input
+                id="cx_price"
+                type="number"
+                name="cx_price"
+                placeholder="0.00"
+                min="0"
+                step="0.01"
+                required
+                class="w-full pl-7 pr-3 py-2.5 rounded-lg border border-fleet-border
+                       bg-fleet-bg text-fleet-text text-sm font-mono
+                       placeholder:text-fleet-faint
+                       focus:outline-none focus:border-fleet-amber
+                       focus:ring-1 focus:ring-fleet-amber/40
+                       transition-colors duration-150
+                       [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+              />
+            </div>
+          </div>
+
+          {# Driver Price #}
+          <div>
+            <label for="driver_price"
+                   class="block text-[10px] font-mono text-fleet-muted
+                          uppercase tracking-widest mb-1.5">
+              My Price (£) <span class="text-fleet-amber">*</span>
+            </label>
+            <div class="relative">
+              <span class="absolute left-3 top-1/2 -translate-y-1/2
+                           text-fleet-muted text-sm font-mono pointer-events-none">
+                £
+              </span>
+              <input
+                id="driver_price"
+                type="number"
+                name="driver_price"
+                placeholder="0.00"
+                min="0"
+                step="0.01"
+                required
+                class="w-full pl-7 pr-3 py-2.5 rounded-lg border border-fleet-border
+                       bg-fleet-bg text-fleet-text text-sm font-mono
+                       placeholder:text-fleet-faint
+                       focus:outline-none focus:border-fleet-amber
+                       focus:ring-1 focus:ring-fleet-amber/40
+                       transition-colors duration-150
+                       [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
+              />
+            </div>
+          </div>
+
+        </div>{# /grid #}
+
+        {# Helper text + submit button row #}
+        <div class="flex flex-col sm:flex-row sm:items-center
+                    sm:justify-between gap-3 mt-4">
+          <p class="text-[11px] text-fleet-muted leading-relaxed">
+            If your price exceeds the CX rate, the job will be flagged for
+            <span class="text-fleet-text">manager review</span>.
+            Otherwise it auto-approves instantly.
+          </p>
+          <button
+            type="submit"
+            class="flex-shrink-0 inline-flex items-center gap-2 px-5 py-2.5
+                   rounded-lg bg-fleet-amber text-fleet-bg font-display font-600
+                   text-sm transition-all duration-150
+                   hover:bg-fleet-amberDim hover:scale-[1.02]
+                   active:scale-[0.98]
+                   focus:outline-none focus:ring-2 focus:ring-fleet-amber/50
+                   disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {# Submit icon #}
+            <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg"
+                 viewBox="0 0 20 20" fill="currentColor">
+              <path d="M3.105 2.288a.75.75 0 00-.826.95l1.414 4.926A1.5 1.5
+                       0 005.135 9.25h6.115a.75.75 0 010 1.5H5.135a1.5 1.5
+                       0 00-1.442 1.086l-1.414 4.926a.75.75 0 00.826.95
+                       19.655 19.655 0 0015.898-9.059.75.75 0 000-.792A19.655
+                       19.655 0 003.105 2.288z"/>
+            </svg>
+            Claim Job
+          </button>
+        </div>
+
+      </form>
+    </div>{# /form body #}
+  </div>
+
+</section>
+
+
+{# ── 3. Job list ─────────────────────────────────────────────────────────── #}
+<section aria-labelledby="job-list-heading">
+
+  <div class="flex items-center justify-between mb-4">
+    <h2 id="job-list-heading"
+        class="font-display font-600 text-fleet-text text-lg">
+      Your Jobs
+    </h2>
+    {# Status legend #}
+    <div class="hidden sm:flex items-center gap-3 flex-wrap justify-end">
+      {% for value, label in job_status.choices %}
+        {% if value != "CANCELLED" %}
+        <span class="flex items-center gap-1.5 text-[10px] font-mono text-fleet-muted">
+          <span class="inline-block w-2 h-2 rounded-full flex-shrink-0"
+                style="
+                  {% if value == 'CLAIMED'       %}background:#6366f1{% endif %}
+                  {% if value == 'PENDING_REVIEW' %}background:#f59e0b{% endif %}
+                  {% if value == 'APPROVED'      %}background:#10b981{% endif %}
+                  {% if value == 'CX_PAID'       %}background:#3b82f6{% endif %}
+                  {% if value == 'READY_TO_PAY'  %}background:#8b5cf6{% endif %}
+                  {% if value == 'PAID_OUT'      %}background:#059669{% endif %}
+                ">
+          </span>
+          {{ label }}
+        </span>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+
+  {# ── HTMX target — new cards prepend here ──────────────────────────── #}
+  <div
+    id="job-list"
+    class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+  >
+    {% for job in jobs %}
+      {% include "jobs/_job_card.html" with job=job job_status=job_status is_new=False %}
+    {% empty %}
+      {# Empty state — shown only on initial load; HTMX hides it once first card arrives #}
+      <div id="empty-state"
+           class="md:col-span-2 xl:col-span-3 flex flex-col items-center
+                  justify-center py-20 text-center animate-fade-in">
+        <div class="w-16 h-16 rounded-2xl border border-fleet-border
+                    bg-fleet-surface flex items-center justify-center mb-5">
+          <svg class="w-8 h-8 text-fleet-faint" xmlns="http://www.w3.org/2000/svg"
+               fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round"
+                  d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25
+                     0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424
+                     48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664
+                     0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75
+                     0-.231-.035-.454-.1-.664M6.75 7.5H4.875c-.621
+                     0-1.125.504-1.125 1.125v12c0 .621.504 1.125 1.125
+                     1.125h9.75c.621 0 1.125-.504 1.125-1.125V16.5a9
+                     9 0 00-9-9z"/>
+          </svg>
+        </div>
+        <p class="font-display font-600 text-fleet-text mb-1">No jobs yet</p>
+        <p class="text-sm text-fleet-muted max-w-xs">
+          Use the form above to claim your first CX job.
+          It will appear here instantly.
+        </p>
+      </div>
+    {% endfor %}
+  </div>
+
+</section>
+
+{% endblock %}
+
+
+{% block extra_body %}
+<script>
+  // Remove the empty-state placeholder the moment HTMX prepends the first card.
+  // The htmx:afterSwap event fires after every successful swap into #job-list.
+  document.body.addEventListener('htmx:afterSwap', function (evt) {
+    if (evt.detail.target && evt.detail.target.id === 'job-list') {
+      const empty = document.getElementById('empty-state');
+      if (empty) empty.remove();
+    }
+  });
+</script>
+{% endblock %}

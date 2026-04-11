@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}FleetOps V2{% endblock %}</title>
+
+  {# ── Fonts ─────────────────────────────────────────────────────────── #}
+  {# Sora      — geometric, confident headings                            #}
+  {# DM Sans   — clean, readable body copy                               #}
+  {# DM Mono   — IDs, prices, codes — gives a manifest/terminal feel     #}
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+  {# ── Tailwind CSS CDN ──────────────────────────────────────────────── #}
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans:    ['DM Sans',  'sans-serif'],
+            display: ['Sora',     'sans-serif'],
+            mono:    ['DM Mono',  'monospace'],
+          },
+          colors: {
+            /* Design system — industrial logistics palette */
+            fleet: {
+              bg:       '#0b1120',   /* Deep navy — page background   */
+              surface:  '#131c2e',   /* Slightly lighter — card base  */
+              elevated: '#1a2540',   /* Hover / elevated surfaces     */
+              border:   '#1e3a5f',   /* Subtle cool border            */
+              divider:  '#162035',   /* Ultra-subtle dividers         */
+              amber:    '#f59e0b',   /* Primary accent — CTA & icons  */
+              amberDim: '#92610a',   /* Dimmed amber for hover states */
+              text:     '#e2e8f0',   /* Primary text                  */
+              muted:    '#64748b',   /* Secondary / helper text       */
+              faint:    '#334155',   /* Placeholder & disabled        */
+              /* Status colours — mirror admin.py STATUS_COLOURS */
+              claimed:  '#6366f1',
+              pending:  '#f59e0b',
+              approved: '#10b981',
+              cxpaid:   '#3b82f6',
+              ready:    '#8b5cf6',
+              paidout:  '#059669',
+              cancel:   '#ef4444',
+            },
+          },
+          boxShadow: {
+            card:  '0 1px 3px 0 rgba(0,0,0,0.4), 0 0 0 1px rgba(30,58,95,0.6)',
+            glow:  '0 0 0 2px rgba(245,158,11,0.35)',
+            inner: 'inset 0 1px 0 0 rgba(255,255,255,0.04)',
+          },
+          animation: {
+            'slide-in': 'slideIn 0.35s cubic-bezier(0.16,1,0.3,1) both',
+            'fade-in':  'fadeIn  0.25s ease both',
+          },
+          keyframes: {
+            slideIn: {
+              '0%':   { opacity: '0', transform: 'translateY(-12px) scale(0.98)' },
+              '100%': { opacity: '1', transform: 'translateY(0)      scale(1)'   },
+            },
+            fadeIn: {
+              '0%':   { opacity: '0' },
+              '100%': { opacity: '1' },
+            },
+          },
+        },
+      },
+    };
+  </script>
+
+  {# ── HTMX ─────────────────────────────────────────────────────────── #}
+  <script src="https://unpkg.com/htmx.org@1.9.12"
+          {% comment %} integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2uQ9dKSS/3LXFhQEZTXqmEFvRuwKxf/Ooj" {% endcomment %}
+          crossorigin="anonymous" defer></script>
+
+  <style>
+    /* ── Global resets & base ─────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      background-color: #0b1120;
+      color: #e2e8f0;
+      font-family: 'DM Sans', sans-serif;
+      /* Subtle dot-grid background — gives a blueprint / ops-room feel */
+      background-image: radial-gradient(rgba(30,58,95,0.5) 1px, transparent 1px);
+      background-size: 28px 28px;
+      min-height: 100vh;
+    }
+
+    /* ── HTMX loading indicator ───────────────────────────────────────── */
+    #htmx-indicator {
+      opacity: 0;
+      transition: opacity 200ms ease;
+      pointer-events: none;
+    }
+    .htmx-request #htmx-indicator { opacity: 1; }
+    .htmx-request.htmx-indicator  { opacity: 1; }
+
+    /* ── Scrollbar ────────────────────────────────────────────────────── */
+    ::-webkit-scrollbar       { width: 6px; }
+    ::-webkit-scrollbar-track { background: #0b1120; }
+    ::-webkit-scrollbar-thumb { background: #1e3a5f; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #f59e0b; }
+  </style>
+
+  {% block extra_head %}{% endblock %}
+</head>
+
+<body class="h-full antialiased">
+
+  {# ── Navigation bar ────────────────────────────────────────────────── #}
+  <nav class="sticky top-0 z-50 border-b border-fleet-border"
+       style="background: rgba(11,17,32,0.85); backdrop-filter: blur(12px);">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex items-center justify-between h-14">
+
+        {# Logo / wordmark #}
+        <div class="flex items-center gap-3">
+          {# Simple SVG fleet icon #}
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none"
+               xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect width="28" height="28" rx="6" fill="#f59e0b"/>
+            <path d="M5 18.5h2.5l1.5-6h8l2 4H21a2 2 0 0 1 0 4H7a2 2 0 0 1-2-2v-.5z"
+                  fill="#0b1120"/>
+            <circle cx="9.5"  cy="20.5" r="1.5" fill="#f59e0b"/>
+            <circle cx="18.5" cy="20.5" r="1.5" fill="#f59e0b"/>
+          </svg>
+          <span class="font-display font-700 text-base tracking-tight text-fleet-text">
+            Fleet<span class="text-fleet-amber">Ops</span>
+            <span class="text-fleet-muted font-400 text-xs ml-1">V2</span>
+          </span>
+        </div>
+
+        {# Nav links #}
+        <div class="hidden sm:flex items-center gap-1">
+          <a href="{% url 'jobs:driver_dashboard' %}"
+             class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                    hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
+            Dashboard
+          </a>
+          {% if request.user.is_staff %}
+          <a href="{% url 'admin:index' %}"
+             class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                    hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
+            Admin
+          </a>
+          {% endif %}
+        </div>
+
+        {# User / HTMX indicator #}
+        <div class="flex items-center gap-3">
+          {# Loading spinner shown during HTMX requests #}
+          <div id="htmx-indicator" class="htmx-indicator">
+            <svg class="animate-spin h-4 w-4 text-fleet-amber"
+                 xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10"
+                      stroke="currentColor" stroke-width="4"/>
+              <path class="opacity-75" fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+            </svg>
+          </div>
+
+          {% if request.user.is_authenticated %}
+          <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded-full bg-fleet-elevated border border-fleet-border
+                        flex items-center justify-center text-xs font-mono text-fleet-amber">
+              {{ request.user.get_full_name|first|upper|default:request.user.username|first|upper }}
+            </div>
+            <span class="hidden sm:block text-xs text-fleet-muted font-mono">
+              {{ request.user.get_full_name|default:request.user.username }}
+            </span>
+          </div>
+          {% endif %}
+        </div>
+
+      </div>
+    </div>
+  </nav>
+
+  {# ── Page content ──────────────────────────────────────────────────── #}
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    {% block content %}{% endblock %}
+  </main>
+
+  {# ── Footer ────────────────────────────────────────────────────────── #}
+  <footer class="mt-16 border-t border-fleet-divider">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5
+                flex items-center justify-between">
+      <span class="text-xs text-fleet-faint font-mono">FleetOps V2</span>
+      <span class="text-xs text-fleet-faint">Internal use only</span>
+    </div>
+  </footer>
+
+  <script>
+    // Automatically attach the Django CSRF token to all HTMX POST requests
+    document.body.addEventListener('htmx:configRequest', (event) => {
+      const cookies = document.cookie.split(';');
+      for (let i = 0; i < cookies.length; i++) {
+        const cookie = cookies[i].trim();
+        if (cookie.startsWith('csrftoken=')) {
+          event.detail.headers['X-CSRFToken'] = cookie.substring('csrftoken='.length, cookie.length);
+          break;
+        }
+      }
+    });
+  </script>
+  
+  {% block extra_body %}{% endblock %}
+</body>
+</html>

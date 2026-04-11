@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+{% load tz %}
+
+{% block title %}Ops Queue — FleetOps V2{% endblock %}
+
+{% block content %}
+
+{% comment %}
+   ══════════════════════════════════════════════════════════════════════════
+   MANAGER OPS QUEUE
+   Layout:
+     ┌─────────────────────────────────────────────────┐
+     │  Page header  (title + live counter badge)      │
+     ├─────────────────────────────────────────────────┤
+     │  Context bar  (oldest-first note + admin link)  │
+     ├─────────────────────────────────────────────────┤
+     │  Card list    (_manager_review_card.html loop)  │
+     └─────────────────────────────────────────────────┘
+
+   HTMX note: there is no hx-post on this page itself. All HTMX lives
+   inside _manager_review_card.html. This page is purely a GET render
+   that updates card-by-card as the manager works through the queue.
+   ══════════════════════════════════════════════════════════════════════════
+{% endcomment %}
+
+
+{# ── 1. Page header ─────────────────────────────────────────────────────── #}
+<div class="mb-6">
+  <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+
+    <div>
+      <p class="text-[11px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Manager · Ops
+      </p>
+      <h1 class="font-display font-700 text-2xl sm:text-3xl text-fleet-text leading-tight">
+        Review Queue
+      </h1>
+    </div>
+
+    <div class="flex items-center gap-3 flex-wrap">
+
+      {# Live counter badge — shows at-a-glance workload #}
+      <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg
+                  border border-fleet-border bg-fleet-surface">
+        {% if queue_count > 0 %}
+          <div class="w-2 h-2 rounded-full bg-fleet-amber animate-pulse"></div>
+        {% else %}
+          <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
+        {% endif %}
+        <span class="text-xs font-mono text-fleet-text">
+          <strong
+            id="queue-counter"
+            class="{% if queue_count > 0 %}text-fleet-amber{% else %}text-emerald-400{% endif %}">
+            {{ queue_count }}
+          </strong>
+          <span class="text-fleet-muted ml-1">
+            job{{ queue_count|pluralize }} awaiting review
+          </span>
+        </span>
+      </div>
+
+      {# Admin shortcut — staff users will want this nearby #}
+      {% if request.user.is_staff %}
+      <a href="{% url 'admin:jobs_job_changelist' %}"
+         class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs
+                font-mono text-fleet-muted border border-fleet-border
+                hover:text-fleet-text hover:border-fleet-amber/40 transition-colors">
+        <svg class="w-3 h-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"
+             fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M4.5 2A1.5 1.5 0 003 3.5v13A1.5 1.5 0 004.5 18h11a1.5 1.5
+                   0 001.5-1.5V7.621a1.5 1.5 0 00-.44-1.06l-4.12-4.122A1.5
+                   1.5 0 0011.378 2H4.5zm2.25 8.5a.75.75 0 000 1.5h6.5a.75.75
+                   0 000-1.5h-6.5zm0 3a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5z"
+                clip-rule="evenodd"/>
+        </svg>
+        All Jobs (Admin)
+      </a>
+      {% endif %}
+
+    </div>
+  </div>
+</div>
+
+
+{# ── 2. Context bar ──────────────────────────────────────────────────────── #}
+{% if queue_count > 0 %}
+<div class="flex items-center gap-3 mb-6 px-4 py-3 rounded-lg
+            border border-fleet-border bg-fleet-surface/50">
+  {# Info icon #}
+  <svg class="flex-shrink-0 w-4 h-4 text-fleet-muted"
+       xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+    <path fill-rule="evenodd"
+          d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0
+             112 0zM9 9a.75.75 0 000 1.5h.253a.25.25 0 01.244.304l-.459
+             2.066A1.75 1.75 0 0010.747 15H11a.75.75 0 000-1.5h-.253a.25.25
+             0 01-.244-.304l.459-2.066A1.75 1.75 0 009.253 9H9z"
+          clip-rule="evenodd"/>
+  </svg>
+  <p class="text-xs text-fleet-muted">
+    Jobs are ordered <span class="text-fleet-text">oldest first</span> — work top-to-bottom
+    to clear the backlog in the order drivers submitted.
+    Approving or rejecting a job removes it from this queue instantly.
+  </p>
+</div>
+{% endif %}
+
+
+{# ── 3. Queue list ───────────────────────────────────────────────────────── #}
+<div
+  id="review-queue"
+  class="space-y-4"
+  >
+{% comment %}
+    When the queue empties via HTMX actions, JS below swaps in the empty state.
+    We dont use an HTMX OOB swap for the empty state to keep the partial
+    clean and the contract simple: views return 200 + empty body only. 
+{% endcomment %}
+  {% for job in pending_jobs %}
+    {% include "jobs/_manager_review_card.html" with job=job job_status=job_status %}
+  {% empty %}
+    {% include "jobs/_queue_empty.html" %}
+  {% endfor %}
+</div>
+
+{% endblock %}
+
+
+{% block extra_body %}
+<script>
+  /**
+   * Listens for completed HTMX requests. Uses a 450ms timeout to allow 
+   * the swap:400ms CSS fade-out transition to completely finish and remove 
+   * the card from the DOM before counting the remaining jobs.
+   */
+  document.body.addEventListener('htmx:afterRequest', function (evt) {
+    // Only proceed if the request was successful
+    if (!evt.detail.successful) return;
+
+    setTimeout(() => {
+      const queue = document.getElementById('review-queue');
+      if (!queue) return;
+
+      // Count remaining article cards
+      const remaining = queue.querySelectorAll('article').length;
+
+      // ── Update the counter badge ──────────────────────────────────────────
+      const counter = document.getElementById('queue-counter');
+      if (counter) {
+        counter.textContent = remaining;
+        const dot = counter.closest('div')?.querySelector('.rounded-full');
+        const label = counter.nextElementSibling;
+        
+        if (remaining === 0) {
+          counter.classList.remove('text-fleet-amber');
+          counter.classList.add('text-emerald-400');
+          if (dot) {
+            dot.classList.remove('bg-fleet-amber', 'animate-pulse');
+            dot.classList.add('bg-emerald-500');
+          }
+          if (label) label.textContent = ' jobs awaiting review';
+        } else {
+          if (label) {
+            label.textContent = remaining === 1
+              ? ' job awaiting review'
+              : ' jobs awaiting review';
+          }
+        }
+      }
+
+      // ── Swap in empty state when last card is removed ─────────────────────
+      if (remaining === 0 && !document.getElementById('queue-empty-state')) {
+        queue.innerHTML = `
+          <div id="queue-empty-state" class="flex flex-col items-center 
+          justify-center py-24 text-center animate-fade-in">
+            <div class="w-16 h-16 rounded-2xl border border-fleet-border 
+            bg-fleet-surface flex items-center justify-center mb-5">
+              <svg class="w-8 h-8 text-emerald-500" xmlns="http://www.w3.org/2000/svg" 
+              fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 
+                9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+              </svg>
+            </div>
+            <p class="font-display font-600 text-fleet-text mb-1">Queue cleared</p>
+            <p class="text-sm text-fleet-muted max-w-xs">All pending jobs have been 
+            reviewed. New submissions will appear here automatically.</p>
+            <a href="" onclick="location.reload(); return false;" class="mt-5 text-xs 
+            font-mono text-fleet-muted border border-fleet-border rounded px-3 py-1.5 
+            hover:text-fleet-text hover:border-fleet-amber/40 
+            transition-colors">Refresh page</a>
+          </div>`;
+      }
+    }, 450); // 450ms waits for the 400ms CSS fade animation to finish
+  });
+</script>
+{% endblock %}

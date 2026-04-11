@@ -1,0 +1,165 @@
+{% comment %}    
+─────────────────────────────────────────────────────────────────────────
+_card_lower_default.html  —  Manager card: financial strip + action footer
+─────────────────────────────────────────────────────────────────────────
+Rendered in TWO contexts — this is the single-source-of-truth for the
+card's lower section:
+
+1. Initial page load — {% include %}-d inside _manager_review_card.html
+2. Cancel correction  — returned by correction_cancel view, swapped
+into #card-lower-{pk} by HTMX
+
+Context variables required:
+job        — Job instance
+job_status — JobStatus enum
+
+This partial is manager-only. It shows cx_price and variance.
+It must NEVER be included in driver-facing templates.
+─────────────────────────────────────────────────────────────────────────
+{% endcomment %}
+
+{% with variance=job.price_variance %}
+
+{# ── FINANCIAL SUMMARY STRIP ───────────────────────────────────────────── #}
+<div class="mx-5 mb-4 rounded-lg border overflow-hidden
+            {% if variance > 0 %}border-red-500/25 bg-red-500/5
+            {% else %}border-emerald-500/20 bg-emerald-500/5{% endif %}">
+
+  <div class="grid grid-cols-3 divide-x
+              {% if variance > 0 %}divide-red-500/20{% else %}divide-emerald-500/15{% endif %}">
+
+    {# CX Rate #}
+    <div class="px-4 py-3 text-center">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        CX Rate
+      </p>
+      <p class="font-mono font-600 text-fleet-text text-sm">
+        £{{ job.cx_price|floatformat:2 }}
+      </p>
+    </div>
+
+    {# Driver Asks — the editable financial fact #}
+    <div class="px-4 py-3 text-center">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Driver Asks
+      </p>
+      <p class="font-mono font-600 text-fleet-text text-sm">
+        £{{ job.driver_price|floatformat:2 }}
+      </p>
+    </div>
+
+    {# Variance — the decision-critical number #}
+    <div class="px-4 py-3 text-center">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Variance
+      </p>
+      {% if variance > 0 %}
+        <p class="font-mono font-700 text-sm" style="color:#ef4444;">
+          +£{{ variance|floatformat:2 }}
+        </p>
+        <p class="text-[9px] font-mono text-red-400/70 mt-0.5">Over rate</p>
+      {% elif variance == 0 %}
+        <p class="font-mono font-700 text-sm" style="color:#10b981;">
+          £0.00
+        </p>
+        <p class="text-[9px] font-mono text-emerald-400/70 mt-0.5">At rate</p>
+      {% else %}
+        <p class="font-mono font-700 text-sm" style="color:#10b981;">
+          -£{{ variance|floatformat:2|slice:"1:" }}
+        </p>
+        <p class="text-[9px] font-mono text-emerald-400/70 mt-0.5">Under rate</p>
+      {% endif %}
+    </div>
+
+  </div>
+</div>
+
+{# ── ACTION FOOTER ─────────────────────────────────────────────────────── #}
+<div class="px-5 py-3 border-t border-fleet-divider bg-fleet-bg/40
+            flex items-center justify-between gap-3">
+
+  {# ── LEFT: Reject (destructive, left-aligned to separate from positive actions) #}
+  <button
+    hx-post="{% url 'jobs:reject_job' job.pk %}"
+    hx-target="closest article"
+    hx-swap="outerHTML swap:400ms"
+    hx-confirm="Reject job {{ job.load_id }} for {{ job.claimed_by.display_name }}? This cannot be undone."
+    hx-indicator="#htmx-indicator"
+    hx-disabled-elt="closest article button, closest article a"
+    class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-600
+           font-display border border-red-500/40 text-red-400 bg-red-500/10
+           hover:bg-red-500/20 hover:border-red-500/60 active:scale-95
+           transition-all duration-150 focus:outline-none focus:ring-2
+           focus:ring-red-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+  >
+    <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg"
+         viewBox="0 0 20 20" fill="currentColor">
+      <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75
+               0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06
+               10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
+    </svg>
+    Reject
+  </button>
+
+  {# ── RIGHT: Correct Price + Approve (positive actions grouped right) ── #}
+  <div class="flex items-center gap-2">
+
+    {# Correct Price — opens the inline edit form via hx-get #}
+    {% comment %}
+        hx-get    → fetches _price_correction_form.html from correction_form view
+        hx-target → swaps the innerHTML of the card's lower section wrapper div
+        hx-swap   → innerHTML so the article shell and header are preserved
+    {% endcomment %}
+    
+    <button
+      hx-get="{% url 'jobs:correction_form' job.pk %}"
+      hx-target="#card-lower-{{ job.pk }}"
+      hx-swap="innerHTML"
+      hx-indicator="#htmx-indicator"
+      hx-disabled-elt="closest article button, closest article a"
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-600
+             font-display border border-fleet-amber/40 text-fleet-amber bg-fleet-amber/10
+             hover:bg-fleet-amber/20 hover:border-fleet-amber/60 active:scale-95
+             transition-all duration-150 focus:outline-none focus:ring-2
+             focus:ring-fleet-amber/30 disabled:opacity-40 disabled:cursor-not-allowed"
+    >
+      {# Pencil icon #}
+      <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg"
+           viewBox="0 0 20 20" fill="currentColor">
+        <path d="M2.695 14.763l-1.262 3.154a.5.5 0 00.65.65l3.155-1.262a4
+                 4 0 001.343-.885L17.5 5.5a2.121 2.121 0 00-3-3L3.58 13.42a4
+                 4 0 00-.885 1.343z"/>
+      </svg>
+      Correct Price
+    </button>
+
+    {# Approve — direct approval with no price change #}
+    <button
+      hx-post="{% url 'jobs:approve_job' job.pk %}"
+      hx-target="closest article"
+      hx-swap="outerHTML swap:400ms"
+      hx-indicator="#htmx-indicator"
+      hx-disabled-elt="closest article button, closest article a"
+      hx-confirm="Approve Job {{ job.load_id }} for exactly £{{ job.driver_price|floatformat:2 }}?"
+      class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-600
+             font-display bg-emerald-500/20 text-emerald-400 border border-emerald-500/40
+             hover:bg-emerald-500/30 hover:border-emerald-500/60 active:scale-95
+             transition-all duration-150 focus:outline-none focus:ring-2
+             focus:ring-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+    >
+      <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg"
+           viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd"
+              d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
+                 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
+                 7.48-9.817a.75.75 0 011.05-.143z"
+              clip-rule="evenodd"/>
+      </svg>
+      Approve
+    </button>
+
+  </div>
+
+</div>
+
+{% endwith %}
