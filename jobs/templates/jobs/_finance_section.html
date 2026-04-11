@@ -444,6 +444,7 @@ var form = document.getElementById('finance-form-' + sid);
                     'A JobEvent will be written for each job. This cannot be undone.';
       if (!window.confirm(message)) evt.preventDefault();
     });
+  }
 
   // ── Initialise on first paint / after HTMX re-swap ─────────────────────
   updateUI();
