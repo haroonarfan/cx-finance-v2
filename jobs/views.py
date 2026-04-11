@@ -26,17 +26,22 @@ HTMX contract for manager actions:
 """
 
 import logging
+from calendar import monthrange
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
-
+ 
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.exceptions import ValidationError
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Sum, Value
+from django.db.models.functions import Greatest
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render, redirect
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
-
+ 
 from .models import Driver, EventType, Job, JobEvent, JobStatus
-
+ 
 logger = logging.getLogger(__name__)
 
 
@@ -1167,3 +1172,333 @@ def finance_soft_delete(request: HttpRequest, job_id: int) -> HttpResponse:
     response = HttpResponse(status=200)
     response['HX-Refresh'] = 'true'
     return response
+
+
+
+# =============================================================================
+# ACCOUNTS & REPORTING DASHBOARD
+# =============================================================================
+ 
+# The guaranteed platform cut taken from every driver's gross price.
+# Stored as a module-level constant so it's trivial to find and update.
+# Future: move to a Django Setting or a DB-backed config model.
+PLATFORM_COMMISSION_RATE = Decimal('0.10')
+ 
+# Only jobs that have completed the full pipeline are included in reporting.
+# PAID_OUT = the money has left our account to the driver. This is the
+# authoritative state for payroll and profit calculations.
+REPORTABLE_STATUSES = [JobStatus.PAID_OUT]
+ 
+ 
+# ── Date range helpers ────────────────────────────────────────────────────────
+ 
+def _date_range_this_month() -> tuple[date, date]:
+    today = timezone.localdate()
+    return today.replace(day=1), today
+ 
+ 
+def _date_range_last_month() -> tuple[date, date]:
+    today = timezone.localdate()
+    first_of_this = today.replace(day=1)
+    last_of_prev = first_of_this - timedelta(days=1)
+    return last_of_prev.replace(day=1), last_of_prev
+ 
+ 
+def _date_range_this_year() -> tuple[date, date]:
+    today = timezone.localdate()
+    return today.replace(month=1, day=1), today
+ 
+ 
+def _parse_filter_params(request: HttpRequest) -> dict:
+    """
+    Parses GET parameters into a clean filter context dict.
+ 
+    Returns a dict with keys:
+        date_preset   — str: 'this_month' | 'last_month' | 'this_year' | 'custom'
+        date_from     — date object (start of range, inclusive)
+        date_to       — date object (end of range, inclusive)
+        driver_id     — int | None (None = all drivers)
+        driver        — Driver instance | None
+        all_drivers   — list of active Driver instances for the dropdown
+    """
+    preset = request.GET.get('date_preset', 'this_month')
+    driver_id_raw = request.GET.get('driver_id', '')
+ 
+    # ── Resolve date range ───────────────────────────────────────────────
+    if preset == 'last_month':
+        date_from, date_to = _date_range_last_month()
+    elif preset == 'this_year':
+        date_from, date_to = _date_range_this_year()
+    elif preset == 'custom':
+        try:
+            date_from = date.fromisoformat(request.GET.get('date_from', ''))
+            date_to   = date.fromisoformat(request.GET.get('date_to', ''))
+        except ValueError:
+            # Fall back to this month if custom dates are malformed.
+            date_from, date_to = _date_range_this_month()
+            preset = 'this_month'
+    else:
+        # Default: this_month
+        preset = 'this_month'
+        date_from, date_to = _date_range_this_month()
+ 
+    # ── Resolve driver filter ────────────────────────────────────────────
+    selected_driver = None
+    driver_id = None
+    if driver_id_raw.isdigit():
+        driver_id = int(driver_id_raw)
+        selected_driver = Driver.objects.filter(pk=driver_id).first()
+ 
+    all_drivers = Driver.objects.filter(is_active=True).order_by('display_name')
+ 
+    return {
+        'date_preset':     preset,
+        'date_from':       date_from,
+        'date_to':         date_to,
+        'driver_id':       driver_id,
+        'driver':          selected_driver,
+        'all_drivers':     all_drivers,
+    }
+ 
+ 
+def _build_metrics(jobs_qs) -> dict:
+    """
+    Runs all financial aggregations against a pre-filtered Job queryset.
+ 
+    Profit model: Commission + Variance
+    ─────────────────────────────────────────────────────────────────────
+    Revenue (Total In)   = Σ cx_price
+    Driver Gross         = Σ driver_price
+    Commission Revenue   = Driver Gross × PLATFORM_COMMISSION_RATE
+    Variance Bonus       = Σ max(0, cx_price − driver_price)   [per job]
+    Total Gross Profit   = Commission Revenue + Variance Bonus
+    Driver Net Payout    = Driver Gross − Commission Revenue
+ 
+    Integrity check: Driver Net Payout + Total Gross Profit == Revenue
+    (holds exactly when all jobs are at or under CX rate; over-rate jobs
+    produce a revenue shortfall that reduces — but does not eliminate —
+    commission income)
+ 
+    Uses Greatest(F('cx_price') - F('driver_price'), Value(Decimal('0')))
+    at the ORM level so the floor-at-zero is applied per job before
+    summation, not after. This is the critical difference from
+    Sum(F('cx_price') - F('driver_price')).
+    """
+    ZERO = Value(Decimal('0.00'), output_field=DecimalField())
+ 
+    agg = jobs_qs.aggregate(
+        total_jobs=Count('id'),
+        total_cx_price=Sum('cx_price'),
+        total_driver_price=Sum('driver_price'),
+        total_variance_bonus=Sum(
+            Greatest(
+                ExpressionWrapper(
+                    F('cx_price') - F('driver_price'),
+                    output_field=DecimalField(),
+                ),
+                ZERO,
+            )
+        ),
+    )
+ 
+    total_jobs         = agg['total_jobs'] or 0
+    total_cx_price     = agg['total_cx_price']     or Decimal('0.00')
+    total_driver_price = agg['total_driver_price'] or Decimal('0.00')
+    variance_bonus     = agg['total_variance_bonus'] or Decimal('0.00')
+ 
+    commission_revenue = (total_driver_price * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
+    total_gross_profit = (commission_revenue + variance_bonus).quantize(Decimal('0.01'))
+    driver_net_payout  = (total_driver_price - commission_revenue).quantize(Decimal('0.01'))
+ 
+    # Margin % — guard against zero revenue
+    margin_pct = (
+        (total_gross_profit / total_cx_price * 100).quantize(Decimal('0.1'))
+        if total_cx_price else Decimal('0.0')
+    )
+ 
+    # Stacked bar widths (percentages of total_cx_price) for the visual breakdown.
+    # Three segments: driver net payout | commission | variance bonus
+    if total_cx_price:
+        bar_payout_pct     = int((driver_net_payout  / total_cx_price) * 100)
+        bar_commission_pct = int((commission_revenue / total_cx_price) * 100)
+        # Variance gets the remainder to avoid rounding gaps.
+        bar_variance_pct   = 100 - bar_payout_pct - bar_commission_pct
+    else:
+        bar_payout_pct = bar_commission_pct = bar_variance_pct = 0
+ 
+    return {
+        'total_jobs':          total_jobs,
+        'total_cx_price':      total_cx_price,
+        'total_driver_price':  total_driver_price,
+        'commission_revenue':  commission_revenue,
+        'variance_bonus':      variance_bonus,
+        'total_gross_profit':  total_gross_profit,
+        'driver_net_payout':   driver_net_payout,
+        'margin_pct':          margin_pct,
+        'commission_rate_pct': int(PLATFORM_COMMISSION_RATE * 100),
+        # Stacked bar
+        'bar_payout_pct':      max(bar_payout_pct, 0),
+        'bar_commission_pct':  max(bar_commission_pct, 0),
+        'bar_variance_pct':    max(bar_variance_pct, 0),
+    }
+ 
+ 
+def _build_ledger(jobs_qs, driver_id) -> dict:
+    """
+    Builds the ledger data structure appropriate for the selected filter.
+ 
+    All Drivers selected → aggregate by driver (payroll summary view).
+    Single Driver selected → individual job list (detailed audit view).
+ 
+    Returns dict with keys:
+        ledger_mode   — 'by_driver' | 'by_job'
+        ledger_rows   — list of dicts, structure varies by mode (see below)
+ 
+    by_driver row keys:
+        driver_name, job_count,
+        driver_gross, commission, net_payout, variance_bonus, profit_generated
+ 
+    by_job row keys:
+        load_id, company_name, claimed_at,
+        cx_price, driver_price, commission, variance_bonus,
+        net_payout, profit
+    """
+    ZERO = Value(Decimal('0.00'), output_field=DecimalField())
+ 
+    if driver_id is None:
+        # ── Grouped by driver ────────────────────────────────────────────
+        raw_rows = (
+            jobs_qs
+            .values('claimed_by__pk', 'claimed_by__display_name')
+            .annotate(
+                job_count=Count('id'),
+                driver_gross=Sum('driver_price'),
+                cx_total=Sum('cx_price'),
+                variance_bonus=Sum(
+                    Greatest(
+                        ExpressionWrapper(
+                            F('cx_price') - F('driver_price'),
+                            output_field=DecimalField(),
+                        ),
+                        ZERO,
+                    )
+                ),
+            )
+            .order_by('claimed_by__display_name')
+        )
+ 
+        ledger_rows = []
+        for row in raw_rows:
+            dg         = row['driver_gross'] or Decimal('0.00')
+            vb         = row['variance_bonus'] or Decimal('0.00')
+            commission = (dg * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
+            net_payout = (dg - commission).quantize(Decimal('0.01'))
+            profit     = (commission + vb).quantize(Decimal('0.01'))
+            ledger_rows.append({
+                'driver_name':    row['claimed_by__display_name'],
+                'driver_id':      row['claimed_by__pk'],
+                'job_count':      row['job_count'],
+                'driver_gross':   dg,
+                'commission':     commission,
+                'net_payout':     net_payout,
+                'variance_bonus': vb.quantize(Decimal('0.01')),
+                'profit_generated': profit,
+            })
+ 
+        return {'ledger_mode': 'by_driver', 'ledger_rows': ledger_rows}
+ 
+    else:
+        # ── Individual job list for one driver ───────────────────────────
+        raw_jobs = (
+            jobs_qs
+            .select_related('claimed_by')
+            .order_by('-claimed_at')
+        )
+ 
+        ledger_rows = []
+        for job in raw_jobs:
+            commission   = (job.driver_price * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
+            variance_job = max(Decimal('0.00'), job.cx_price - job.driver_price).quantize(Decimal('0.01'))
+            net_payout   = (job.driver_price - commission).quantize(Decimal('0.01'))
+            profit       = (commission + variance_job).quantize(Decimal('0.01'))
+            ledger_rows.append({
+                'load_id':        job.load_id,
+                'company_name':   job.company_name or '—',
+                'claimed_at':     job.claimed_at,
+                'cx_price':       job.cx_price,
+                'driver_price':   job.driver_price,
+                'commission':     commission,
+                'variance_bonus': variance_job,
+                'net_payout':     net_payout,
+                'profit':         profit,
+            })
+ 
+        return {'ledger_mode': 'by_job', 'ledger_rows': ledger_rows}
+ 
+ 
+# ── Views ─────────────────────────────────────────────────────────────────────
+ 
+@manager_required
+def accounts_dashboard(request: HttpRequest) -> HttpResponse:
+    """
+    Accounts & Reporting Dashboard.
+ 
+    Single URL handles both full page loads and HTMX partial refreshes.
+    When HTMX sends a filter change, it includes the HX-Request header.
+    We inspect that header to decide whether to render the full page shell
+    or just the _accounts_data.html partial — keeping the URL stable and
+    browser history clean without a separate /accounts/data/ endpoint.
+ 
+    Filter params (all via GET — bookmarkable and shareable):
+        date_preset   — 'this_month' | 'last_month' | 'this_year' | 'custom'
+        date_from     — ISO date string (custom only)
+        date_to       — ISO date string (custom only)
+        driver_id     — int PK of a Driver, or absent for all drivers
+ 
+    Context passed to both templates (full page wraps partial context):
+        filters       — the parsed filter params dict
+        metrics       — the financial aggregation dict
+        ledger        — the ledger dict (mode + rows)
+    """
+    filters = _parse_filter_params(request)
+ 
+    # Base queryset: only completed (PAID_OUT) jobs in the date range.
+    # claimed_at__date range is inclusive on both ends.
+    jobs_qs = (
+        Job.objects
+        .filter(
+            status__in=REPORTABLE_STATUSES,
+            claimed_at__date__gte=filters['date_from'],
+            claimed_at__date__lte=filters['date_to'],
+        )
+    )
+    if filters['driver_id']:
+        jobs_qs = jobs_qs.filter(claimed_by_id=filters['driver_id'])
+ 
+    metrics = _build_metrics(jobs_qs)
+    ledger  = _build_ledger(jobs_qs, filters['driver_id'])
+ 
+    # Date preset choices — passed to the template for the filter bar buttons.
+    # Defined here (not in the template) so the label copy is a single source of truth.
+    presets = [
+        ('this_month', 'This Month'),
+        ('last_month', 'Last Month'),
+        ('this_year',  'This Year'),
+        ('custom',     'Custom Range'),
+    ]
+ 
+    context = {
+        'filters': filters,
+        'metrics': metrics,
+        'presets': presets,
+        **ledger,           # ledger_mode, ledger_rows
+    }
+ 
+    # HX-Request header is set by HTMX on every request it initiates.
+    # Returning the partial avoids re-rendering the full page shell on
+    # every filter change — nav, fonts, and scripts are already in the DOM.
+    if request.headers.get('HX-Request'):
+        return render(request, 'jobs/_accounts_data.html', context)
+ 
+    return render(request, 'jobs/accounts_dashboard.html', context)
+ 

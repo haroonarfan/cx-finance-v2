@@ -47,4 +47,9 @@ urlpatterns = [
     path('finance/job/<int:job_id>/revert/', views.revert_job_status,       name='revert_job_status'),
     # POST — soft-deletes the job; returns HX-Refresh: true
     path('finance/job/<int:job_id>/delete/', views.finance_soft_delete,     name='finance_soft_delete'),
+
+    # ── Accounts & Reporting ────────────────────────────────────────────────
+    # Single URL handles both full page load and HTMX partial refresh.
+    # The view inspects the HX-Request header to decide which template to render.
+    path('accounts/',                        views.accounts_dashboard,        name='accounts_dashboard'),
 ]

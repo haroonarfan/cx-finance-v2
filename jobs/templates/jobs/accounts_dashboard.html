@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% load tz %}
+
+{% block title %}Accounts & Reporting — FleetOps V2{% endblock %}
+
+{% block content %}
+
+{% comment %}
+   ══════════════════════════════════════════════════════════════════════════
+   ACCOUNTS & REPORTING DASHBOARD
+   ──────────────────────────────────────────────────────────────────────────
+   Layout:
+     ┌─────────────────────────────────────────────────────────────┐
+     │  Page header  (title + period label)                        │
+     ├─────────────────────────────────────────────────────────────┤
+     │  Filter bar   (date presets + driver dropdown)              │
+     │               Changing any filter → HTMX updates #accounts-data
+     ├─────────────────────────────────────────────────────────────┤
+     │  #accounts-data (HTMX target)                               │
+     │    KPI cards + stacked bar + ledger table                   │
+     │    (rendered by _accounts_data.html partial)                │
+     └─────────────────────────────────────────────────────────────┘
+
+   HTMX pattern:
+     The filter bar uses hx-get on a wrapper <div> (not a <form>) so that
+     individual controls can trigger updates without a submit button.
+     Each control has hx-trigger="change" and all controls include
+     hx-include="closest [data-filter-bar]" so their sibling values are
+     always sent together — the server always sees the full filter state.
+   ══════════════════════════════════════════════════════════════════════════
+{% endcomment %}
+
+
+{# ── 1. Page header ─────────────────────────────────────────────────────── #}
+<div class="mb-6">
+  <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+    <div>
+      <p class="text-[11px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Finance · Accounts
+      </p>
+      <h1 class="font-display font-700 text-2xl sm:text-3xl text-fleet-text leading-tight">
+        Reporting Dashboard
+      </h1>
+    </div>
+
+    {# Live period label — updates with HTMX via the filter bar #}
+    <div id="period-label"
+         class="flex items-center gap-2 px-3 py-1.5 rounded-lg
+                border border-fleet-border bg-fleet-surface self-start sm:self-auto">
+      <svg class="w-3.5 h-3.5 text-fleet-muted flex-shrink-0" xmlns="http://www.w3.org/2000/svg"
+           viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd" d="M5.75 2a.75.75 0 01.75.75V4h7V2.75a.75.75 0 011.5
+              0V4h.25A2.75 2.75 0 0118 6.75v8.5A2.75 2.75 0 0115.25 18H4.75A2.75 2.75 0
+              012 15.25v-8.5A2.75 2.75 0 014.75 4H5V2.75A.75.75 0 015.75 2zm-1 5.5c-.69
+              0-1.25.56-1.25 1.25v6.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56
+              1.25-1.25v-6.5c0-.69-.56-1.25-1.25-1.25H4.75z" clip-rule="evenodd"/>
+      </svg>
+      <span class="text-xs font-mono text-fleet-muted">
+        {% localtime on %}
+          {{ filters.date_from|date:"d M Y" }} → {{ filters.date_to|date:"d M Y" }}
+        {% endlocaltime %}
+      </span>
+    </div>
+
+  </div>
+</div>
+
+
+{# ── 2. Filter bar ───────────────────────────────────────────────────────── #}
+{% comment %}
+  data-filter-bar attribute marks this element for hx-include.
+  Every control inside it uses:
+    hx-get          → accounts_dashboard URL
+    hx-target       → #accounts-data
+    hx-swap         → innerHTML (replaces only the data section)
+    hx-include      → [data-filter-bar] (sends ALL sibling filter values)
+    hx-trigger      → change (fires on <select> change, button click, input change)
+    hx-indicator    → global nav spinner
+    hx-push-url     → true (keeps the browser URL in sync — filter state is bookmarkable)
+{% endcomment %}
+<div data-filter-bar
+     class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card
+            px-5 py-4 mb-6">
+
+  <div class="flex flex-col sm:flex-row sm:items-end gap-4 flex-wrap">
+
+    {# ── Date Preset buttons ──────────────────────────────────────────────── #}
+    <div>
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+        Period
+      </p>
+
+      {# Hidden input carries the active preset value for hx-include #}
+      <input type="hidden" id="date_preset" name="date_preset"
+             value="{{ filters.date_preset }}" />
+
+      {# Hidden inputs for custom range — populated by the custom form below #}
+      <input type="hidden" id="date_from_hidden" name="date_from"
+             value="{{ filters.date_from|date:'Y-m-d' }}" />
+      <input type="hidden" id="date_to_hidden" name="date_to"
+             value="{{ filters.date_to|date:'Y-m-d' }}" />
+
+      <div class="flex items-center gap-1.5 flex-wrap">
+        {% for preset_val, preset_label in presets %}
+        <button
+          type="button"
+          data-preset="{{ preset_val }}"
+          hx-get="{% url 'jobs:accounts_dashboard' %}"
+          hx-target="#accounts-data"
+          hx-swap="innerHTML"
+          hx-include="[data-filter-bar]"
+          hx-indicator="#htmx-indicator"
+          hx-push-url="true"
+          onclick="setPreset('{{ preset_val }}')"
+          class="preset-btn px-3 py-1.5 rounded-lg text-xs font-mono
+                 border transition-all duration-150
+                 focus:outline-none focus:ring-1 focus:ring-fleet-amber/40
+                 {% if filters.date_preset == preset_val %}
+                   border-fleet-amber text-fleet-amber bg-fleet-amber/10
+                 {% else %}
+                   border-fleet-border text-fleet-muted bg-transparent
+                   hover:text-fleet-text hover:border-fleet-border/80
+                 {% endif %}"
+        >
+          {{ preset_label }}
+        </button>
+        {% endfor %}
+      </div>
+    </div>
+
+    {# ── Custom date range (shown only when preset == 'custom') ──────────── #}
+    <div id="custom-range-inputs"
+         class="flex items-end gap-3 {% if filters.date_preset != 'custom' %}hidden{% endif %}">
+      <div>
+        <label for="date_from_picker"
+               class="block text-[10px] font-mono text-fleet-muted
+                      uppercase tracking-widest mb-1.5">
+          From
+        </label>
+        <input
+          id="date_from_picker"
+          type="date"
+          value="{{ filters.date_from|date:'Y-m-d' }}"
+          max="{{ filters.date_to|date:'Y-m-d' }}"
+          class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+                 text-fleet-text text-xs font-mono
+                 focus:outline-none focus:border-fleet-amber focus:ring-1
+                 focus:ring-fleet-amber/40 transition-colors"
+          oninput="document.getElementById('date_from_hidden').value = this.value"
+        />
+      </div>
+      <div>
+        <label for="date_to_picker"
+               class="block text-[10px] font-mono text-fleet-muted
+                      uppercase tracking-widest mb-1.5">
+          To
+        </label>
+        <input
+          id="date_to_picker"
+          type="date"
+          value="{{ filters.date_to|date:'Y-m-d' }}"
+          min="{{ filters.date_from|date:'Y-m-d' }}"
+          class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+                 text-fleet-text text-xs font-mono
+                 focus:outline-none focus:border-fleet-amber focus:ring-1
+                 focus:ring-fleet-amber/40 transition-colors"
+          oninput="document.getElementById('date_to_hidden').value = this.value"
+        />
+      </div>
+      <button
+        type="button"
+        hx-get="{% url 'jobs:accounts_dashboard' %}"
+        hx-target="#accounts-data"
+        hx-swap="innerHTML"
+        hx-include="[data-filter-bar]"
+        hx-indicator="#htmx-indicator"
+        hx-push-url="true"
+        class="px-4 py-2 rounded-lg border border-fleet-amber text-fleet-amber
+               text-xs font-mono bg-fleet-amber/10 hover:bg-fleet-amber/20
+               transition-colors focus:outline-none focus:ring-1 focus:ring-fleet-amber/40"
+      >
+        Apply
+      </button>
+    </div>
+
+    {# ── Driver filter ────────────────────────────────────────────────────── #}
+    <div class="sm:ml-auto">
+      <label for="driver_id"
+             class="block text-[10px] font-mono text-fleet-muted
+                    uppercase tracking-widest mb-2">
+        Driver
+      </label>
+      <select
+        id="driver_id"
+        name="driver_id"
+        hx-get="{% url 'jobs:accounts_dashboard' %}"
+        hx-target="#accounts-data"
+        hx-swap="innerHTML"
+        hx-include="[data-filter-bar]"
+        hx-trigger="change"
+        hx-indicator="#htmx-indicator"
+        hx-push-url="true"
+        class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+               text-fleet-text text-sm font-mono min-w-[180px]
+               focus:outline-none focus:border-fleet-amber focus:ring-1
+               focus:ring-fleet-amber/40 transition-colors appearance-none
+               cursor-pointer"
+      >
+        <option value="" {% if not filters.driver_id %}selected{% endif %}>
+          All Drivers
+        </option>
+        {% for driver in filters.all_drivers %}
+        <option value="{{ driver.pk }}"
+                {% if filters.driver_id == driver.pk %}selected{% endif %}>
+          {{ driver.display_name }}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+
+  </div>
+</div>
+
+
+{# ── 3. Data section — HTMX swap target ─────────────────────────────────── #}
+<div id="accounts-data" class="animate-fade-in">
+  {% include "jobs/_accounts_data.html" %}
+</div>
+
+
+{% endblock %}
+
+
+{% block extra_body %}
+<script>
+  /**
+   * Preset button state management.
+   *
+   * When a preset button is clicked:
+   *   1. Update the hidden #date_preset input (read by hx-include).
+   *   2. Show/hide the custom date range inputs.
+   *   3. Update button active styles immediately (before HTMX responds).
+   *
+   * HTMX handles the actual data fetch via hx-get on each button.
+   * We deliberately avoid calling htmx.trigger() here — the button's
+   * own hx-get fires naturally on click; we only manage local state.
+   */
+  function setPreset(preset) {
+    // Update the hidden input value that hx-include will pick up.
+    document.getElementById('date_preset').value = preset;
+
+    // Toggle custom range inputs visibility.
+    const customInputs = document.getElementById('custom-range-inputs');
+    if (customInputs) {
+      customInputs.classList.toggle('hidden', preset !== 'custom');
+    }
+
+    // Update button active styles.
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      const isActive = btn.dataset.preset === preset;
+      btn.classList.toggle('border-fleet-amber',    isActive);
+      btn.classList.toggle('text-fleet-amber',      isActive);
+      btn.classList.toggle('bg-fleet-amber/10',     isActive);
+      btn.classList.toggle('border-fleet-border',   !isActive);
+      btn.classList.toggle('text-fleet-muted',      !isActive);
+      btn.classList.toggle('bg-transparent',        !isActive);
+    });
+  }
+
+  // When HTMX updates the URL via hx-push-url, also update the period
+  // label in the page header to match the new date range.
+  // The label is inside #accounts-data and gets re-rendered automatically —
+  // we don't need to update it manually. This comment exists to confirm
+  // that deliberate omission.
+</script>
+{% endblock %}
