@@ -148,6 +148,20 @@
             Admin
           </a>
           {% endif %}
+          {% if request.user.is_staff %}
+            <a href="{% url 'jobs:finance_dashboard' %}" 
+            class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                    hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
+            Finance
+          </a>
+          {% endif %}
+          {% if request.user.is_staff %}
+            <a href="{% url 'jobs:manager_queue' %}" 
+            class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                    hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
+            Manager Queue
+          </a>
+          {% endif %}
         </div>
 
         {# User / HTMX indicator #}

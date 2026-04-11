@@ -1,0 +1,452 @@
+{% comment %}
+─────────────────────────────────────────────────────────────────────────
+_finance_section.html  —  Finance reconciliation: single status section  (v2)
+─────────────────────────────────────────────────────────────────────────
+Changes from v1:
+
+1. BUG FIX — Cross-section sync (hx-trigger on the <section> element)
+   The <section> now carries:
+     hx-trigger="refresh-section-{{ section_id }} from:body"
+     hx-get    = finance_section_refresh URL (with driver filter baked in)
+     hx-swap   = outerHTML
+   When a sibling section's bulk action fires HX-Trigger with the matching
+   event name, HTMX fires this section's GET and swaps in fresh content.
+   The source section is already updated by the direct bulk response swap;
+   this listener updates the DESTINATION section without a page reload.
+
+2. BUG FIX — Row highlight (classList.toggle, not data-[checked])
+   The IIFE now calls row.classList.toggle(...) directly on checked rows
+   instead of using the data-[checked] Tailwind variant, which requires
+   the JIT compiler to have seen the class at build time.
+
+3. NEW — Load ID modal trigger
+   The load_id cell is now an <button> with hx-get pointing to the
+   job_management_modal view. HTMX swaps the returned partial (a full-screen
+   overlay) into #modal-container at the bottom of the dashboard.
+
+Context variables: (unchanged from v1 — see v1 docstring)
+─────────────────────────────────────────────────────────────────────────
+{% endcomment %}
+
+{% load tz %}
+
+{% comment %}
+   ── hx-trigger wiring ────────────────────────────────────────────────────
+   All three sections carry the same hx-trigger / hx-get pattern.
+   The approved section's trigger ('refresh-section-approved') is never
+   fired by anything in normal use — it's harmless. cx-paid and ready
+   sections have their triggers fired by the bulk action views' HX-Trigger
+   response headers. HTMX re-processes the new <section> element after
+   every outerHTML swap, so the listener survives cross-section refreshes.
+
+   Driver filter: baked into the hx-get URL at render time. When HTMX fires
+   this section's GET (triggered by a sibling's HX-Trigger event), the
+   correct ?driver=... param is already in the URL — no JS required.
+{% endcomment %}
+
+<section
+  id="section-{{ section_id }}"
+  hx-trigger="refresh-section-{{ section_id }} from:body"
+  hx-get="{% url 'jobs:finance_section_refresh' section_id %}{% if selected_driver_id %}?driver={{ selected_driver_id }}{% endif %}"
+  hx-swap="outerHTML"
+  class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card overflow-hidden"
+>
+
+  {# ── SECTION HEADER ──────────────────────────────────────────────────────── #}
+  <div class="flex items-center justify-between gap-4 px-5 py-4 border-b border-fleet-divider">
+
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="flex-shrink-0 w-2 h-2 rounded-full
+                  {% if action_color == 'blue' %}bg-blue-400
+                  {% elif action_color == 'purple' %}bg-purple-400
+                  {% else %}bg-emerald-400{% endif %}">
+      </div>
+      <h2 class="font-display font-600 text-fleet-text text-sm sm:text-base truncate">
+        {{ section_title }}
+      </h2>
+    </div>
+
+    <div class="flex items-center gap-3 flex-shrink-0">
+      {% with count=section_jobs|length %}
+      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-600
+                   {% if count == 0 %}text-fleet-muted bg-fleet-elevated border border-fleet-border
+                   {% elif action_color == 'blue' %}text-blue-300 bg-blue-500/10 border border-blue-500/25
+                   {% elif action_color == 'purple' %}text-purple-300 bg-purple-500/10 border border-purple-500/25
+                   {% else %}text-emerald-300 bg-emerald-500/10 border border-emerald-500/25{% endif %}">
+        {{ count }} job{{ count|pluralize }}
+      </span>
+      {% endwith %}
+
+      {% if section_jobs %}
+      <span class="font-mono font-600 text-fleet-text text-sm hidden sm:inline">
+        £{{ section_total|floatformat:2 }}
+      </span>
+      {% endif %}
+    </div>
+
+  </div>
+
+  {# ── SUCCESS NOTIFICATION ────────────────────────────────────────────────── #}
+  {% if success_count %}
+  <div class="mx-5 mt-4 flex items-center gap-3 px-4 py-3 rounded-lg
+              border border-emerald-500/30 bg-emerald-500/5 animate-fade-in">
+    <svg class="flex-shrink-0 w-4 h-4 text-emerald-400" xmlns="http://www.w3.org/2000/svg"
+         viewBox="0 0 20 20" fill="currentColor">
+      <path fill-rule="evenodd"
+            d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75
+               0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z"
+            clip-rule="evenodd"/>
+    </svg>
+    <p class="text-sm text-emerald-300">
+      <strong class="font-600">{{ success_count }}</strong>
+      job{{ success_count|pluralize }} successfully updated.
+    </p>
+  </div>
+  {% endif %}
+
+  {# ── ERROR DISPLAY ───────────────────────────────────────────────────────── #}
+  {% if bulk_errors %}
+  <div class="mx-5 mt-4 space-y-1.5">
+    {% for error in bulk_errors %}
+    <div class="flex items-start gap-2 px-4 py-2.5 rounded-lg
+                border border-red-500/30 bg-red-500/5 animate-fade-in">
+      <svg class="flex-shrink-0 mt-0.5 w-3.5 h-3.5 text-red-400" xmlns="http://www.w3.org/2000/svg"
+           viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd"
+              d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-8-5a.75.75 0 01.75.75v4.5a.75.75
+                 0 01-1.5 0v-4.5A.75.75 0 0110 5zm0 10a1 1 0 100-2 1 1 0 000 2z"
+              clip-rule="evenodd"/>
+      </svg>
+      <p class="text-xs text-red-300 font-mono leading-relaxed">{{ error }}</p>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {# ── TABLE or EMPTY STATE ────────────────────────────────────────────────── #}
+  {% if section_jobs %}
+
+  <form
+    id="finance-form-{{ section_id }}"
+    hx-post="{% url action_url %}"
+    hx-target="#section-{{ section_id }}"
+    hx-swap="outerHTML"
+    hx-indicator="#htmx-indicator"
+    hx-disabled-elt="#bulk-action-btn-{{ section_id }}"
+  >
+    {% csrf_token %}
+    <input type="hidden" name="selected_driver_id" value="{{ selected_driver_id }}">
+
+    <div class="overflow-x-auto mt-4">
+      <table class="w-full text-sm" style="min-width: 700px;">
+
+        {# ── THEAD ──────────────────────────────────────────────────────── #}
+        <thead>
+          <tr class="border-b border-fleet-divider bg-fleet-bg/50">
+            <th class="w-12 px-5 py-3 text-left">
+              <input
+                type="checkbox"
+                id="select-all-{{ section_id }}"
+                title="Select / deselect all"
+                class="w-3.5 h-3.5 rounded border-fleet-border bg-fleet-bg accent-fleet-amber cursor-pointer"
+              />
+            </th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest whitespace-nowrap">Load ID</th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest">Driver</th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest hidden lg:table-cell">Company</th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest hidden xl:table-cell">Route</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted uppercase tracking-widest whitespace-nowrap">CX Rate</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted uppercase tracking-widest whitespace-nowrap">Driver £</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted uppercase tracking-widest">Var</th>
+            <th class="px-5 py-3 text-right text-[10px] font-mono text-fleet-muted uppercase tracking-widest hidden sm:table-cell whitespace-nowrap">Claimed</th>
+          </tr>
+        </thead>
+
+        {# ── TBODY ──────────────────────────────────────────────────────── #}
+        <tbody class="divide-y divide-fleet-divider">
+          {% for job in section_jobs %}
+          {% with variance=job.price_variance %}
+
+          <tr
+            id="finance-row-{{ job.pk }}"
+            data-driver-price="{{ job.driver_price }}"
+            class="transition-colors duration-100 hover:bg-fleet-elevated"
+          >
+            {# Checkbox #}
+            <td class="w-12 px-5 py-4">
+              <input
+                type="checkbox"
+                name="job_ids"
+                value="{{ job.pk }}"
+                class="job-checkbox-{{ section_id }} w-3.5 h-3.5 rounded
+                       border-fleet-border bg-fleet-bg accent-fleet-amber cursor-pointer"
+              />
+            </td>
+
+            {# ── Load ID — opens the management modal ─────────────────── #}
+            {% comment %}
+               hx-get    → fetches _job_management_modal.html partial
+               hx-target → swaps into #modal-container (bottom of dashboard)
+               hx-swap   → innerHTML — places the modal's overlay inside the container
+            {% endcomment %}
+            <td class="px-3 py-4">
+              <button
+                type="button"
+                hx-get="{% url 'jobs:job_management_modal' job.pk %}"
+                hx-target="#modal-container"
+                hx-swap="innerHTML"
+                hx-indicator="#htmx-indicator"
+                class="font-mono font-500 text-fleet-amber text-xs tracking-wide
+                       hover:text-white hover:underline underline-offset-2
+                       transition-colors duration-150 focus:outline-none
+                       focus:ring-1 focus:ring-fleet-amber/50 rounded"
+                title="Manage Job {{ job.load_id }}"
+              >
+                {{ job.load_id }}
+              </button>
+            </td>
+
+            {# Driver #}
+            <td class="px-3 py-4">
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="flex-shrink-0 w-5 h-5 rounded-full bg-fleet-elevated
+                            border border-fleet-border flex items-center justify-center">
+                  <span class="text-[9px] font-mono text-fleet-amber font-600">
+                    {{ job.claimed_by.display_name|first|upper }}
+                  </span>
+                </div>
+                <span class="text-xs text-fleet-text font-medium truncate">
+                  {{ job.claimed_by.display_name }}
+                </span>
+              </div>
+            </td>
+
+            {# Company #}
+            <td class="px-3 py-4 hidden lg:table-cell">
+              <span class="text-xs text-fleet-text truncate block max-w-[140px]">
+                {% if job.company_name %}{{ job.company_name }}
+                {% else %}<span class="text-fleet-faint italic">Pending sync</span>{% endif %}
+              </span>
+            </td>
+
+            {# Route #}
+            <td class="px-3 py-4 hidden xl:table-cell">
+              <div class="flex items-center gap-1.5 text-xs text-fleet-muted min-w-0 max-w-[200px]">
+                <span class="truncate">{{ job.pickup_location|default:"TBC" }}</span>
+                <svg class="flex-shrink-0 w-2.5 h-2.5 text-fleet-faint"
+                     xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+                  <path fill-rule="evenodd"
+                        d="M3 10a.75.75 0 01.75-.75h10.638L10.23 5.29a.75.75 0 111.04-1.08l5.5
+                           5.25a.75.75 0 010 1.08l-5.5 5.25a.75.75 0 11-1.04-1.08l4.158-3.96H3.75
+                           A.75.75 0 013 10z"
+                        clip-rule="evenodd"/>
+                </svg>
+                <span class="truncate">{{ job.dropoff_location|default:"TBC" }}</span>
+              </div>
+            </td>
+
+            {# CX Rate #}
+            <td class="px-3 py-4 text-right">
+              <span class="font-mono text-xs text-fleet-muted">£{{ job.cx_price|floatformat:2 }}</span>
+            </td>
+
+            {# Driver Price #}
+            <td class="px-3 py-4 text-right">
+              <span class="font-mono font-600 text-xs text-fleet-text">£{{ job.driver_price|floatformat:2 }}</span>
+            </td>
+
+            {# Variance #}
+            <td class="px-3 py-4 text-right">
+              {% if variance > 0 %}
+                <span class="font-mono text-xs font-700" style="color:#ef4444;">+£{{ variance|floatformat:2 }}</span>
+              {% elif variance == 0 %}
+                <span class="font-mono text-xs font-600 text-emerald-400">£0.00</span>
+              {% else %}
+                <span class="font-mono text-xs font-600 text-emerald-400">-£{{ variance|floatformat:2|slice:"1:" }}</span>
+              {% endif %}
+            </td>
+
+            {# Claimed date #}
+            <td class="px-5 py-4 text-right hidden sm:table-cell">
+              <span class="font-mono text-[10px] text-fleet-muted whitespace-nowrap">
+                {% localtime on %}{{ job.claimed_at|date:"d M, H:i" }}{% endlocaltime %}
+              </span>
+            </td>
+
+          </tr>
+
+          {% endwith %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {# ── ACTION FOOTER ───────────────────────────────────────────────────── #}
+    <div class="px-5 py-3 mt-1 border-t border-fleet-divider bg-fleet-bg/40
+                flex items-center justify-between gap-3 flex-wrap">
+
+      <span id="selection-count-{{ section_id }}" class="text-xs font-mono text-fleet-muted">
+        0 of {{ section_jobs|length }} selected
+      </span>
+
+      <button
+        type="submit"
+        id="bulk-action-btn-{{ section_id }}"
+        disabled
+        data-action-label="{{ action_label }}"
+        class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm
+               font-600 font-display border transition-all duration-150
+               active:scale-95 focus:outline-none focus:ring-2
+               disabled:opacity-30 disabled:cursor-not-allowed disabled:active:scale-100
+               {% if action_color == 'blue' %}
+                 bg-blue-500/20 text-blue-300 border-blue-500/40
+                 hover:bg-blue-500/30 hover:border-blue-500/60 focus:ring-blue-500/30
+               {% elif action_color == 'purple' %}
+                 bg-purple-500/20 text-purple-300 border-purple-500/40
+                 hover:bg-purple-500/30 hover:border-purple-500/60 focus:ring-purple-500/30
+               {% else %}
+                 bg-emerald-500/20 text-emerald-300 border-emerald-500/40
+                 hover:bg-emerald-500/30 hover:border-emerald-500/60 focus:ring-emerald-500/30
+               {% endif %}"
+      >
+        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
+                   01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
+                   7.48-9.817a.75.75 0 011.05-.143z"
+                clip-rule="evenodd"/>
+        </svg>
+        <span id="bulk-btn-label-{{ section_id }}">{{ action_label }}</span>
+      </button>
+
+    </div>
+  </form>
+
+  {% else %}
+
+  {# ── EMPTY STATE ─────────────────────────────────────────────────────────── #}
+  <div class="flex flex-col items-center justify-center py-14 text-center animate-fade-in">
+    <div class="w-12 h-12 rounded-xl border border-fleet-border bg-fleet-bg
+                flex items-center justify-center mb-4">
+      <svg class="w-6 h-6 text-emerald-500" xmlns="http://www.w3.org/2000/svg"
+           fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round"
+              d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+      </svg>
+    </div>
+    <p class="font-display font-600 text-fleet-text text-sm mb-1">All clear</p>
+    <p class="text-xs text-fleet-muted max-w-xs">
+      No jobs in this stage{% if selected_driver_id %} for this driver{% endif %}.
+      {% if success_count %}
+        {{ success_count }} job{{ success_count|pluralize }} moved forward.
+      {% endif %}
+    </p>
+  </div>
+
+  {% endif %}
+
+</section>
+
+{# ── SECTION BEHAVIOUR SCRIPT ─────────────────────────────────────────────── #}
+{% comment %}
+   Self-contained IIFE, scoped to this section's ID so multiple instances
+   on the same page don't collide. Safe to re-run after HTMX outerHTML swaps
+   because HTMX re-processes <script> tags in swapped content.
+
+   BUG FIX (v2): Row highlighting now uses row.classList.toggle() directly
+   with concrete utility class strings rather than the data-[checked] Tailwind
+   JIT variant, which requires seeing the class at build time to generate CSS.
+   We use bg-fleet-elevated (already in the base stylesheet) + a left amber
+   border via border-l-2 + border-l-fleet-amber (also in the stylesheet).
+   Both classes are used elsewhere on the page, guaranteeing they're compiled.
+{% endcomment %}
+<script>
+(function () {
+  'use strict';
+
+  var sid       = '{{ section_id|escapejs }}';
+  var total     = {{ section_jobs|length }};
+  var selectAll = document.getElementById('select-all-' + sid);
+  var counter   = document.getElementById('selection-count-' + sid);
+  var btn       = document.getElementById('bulk-action-btn-' + sid);
+  var btnLabel  = document.getElementById('bulk-btn-label-' + sid);
+  var baseLabel = btn ? (btn.dataset.actionLabel || '') : '';
+
+  // ── Row highlight classes (concrete strings, no JIT variants) ──────────
+  // bg-fleet-elevated is #1a2540 — same as the hover colour but persistent.
+  // border-l-2 / border-l-fleet-amber give the amber left-accent tick.
+  var ROW_SELECTED_CLASSES   = ['bg-fleet-elevated', 'border-l-2', 'border-l-fleet-amber'];
+  var ROW_DESELECTED_CLASSES = ['bg-fleet-elevated', 'border-l-2', 'border-l-fleet-amber'];
+
+  function getBoxes() {
+    return Array.from(document.querySelectorAll('.job-checkbox-' + sid));
+  }
+
+  function updateUI() {
+    var boxes   = getBoxes();
+    var checked = boxes.filter(function (b) { return b.checked; });
+    var n       = checked.length;
+
+    // ── Row highlight (classList.toggle — Bug Fix #2) ───────────────────
+    boxes.forEach(function (b) {
+      var row = b.closest('tr');
+      if (!row) return;
+      ROW_SELECTED_CLASSES.forEach(function (cls) {
+        row.classList.toggle(cls, b.checked);
+      });
+    });
+
+    // ── Counter text ────────────────────────────────────────────────────
+    if (counter) counter.textContent = n + ' of ' + total + ' selected';
+
+    // ── Button state ────────────────────────────────────────────────────
+    if (btn)      btn.disabled = n === 0;
+    if (btnLabel) btnLabel.textContent = n > 0 ? baseLabel + ' (' + n + ')' : baseLabel;
+
+    // ── Select-all indeterminate / checked state ────────────────────────
+    if (selectAll) {
+      selectAll.indeterminate = n > 0 && n < total;
+      selectAll.checked       = total > 0 && n === total;
+    }
+  }
+
+  // ── Select-all toggle ───────────────────────────────────────────────────
+  if (selectAll) {
+    selectAll.addEventListener('change', function () {
+      getBoxes().forEach(function (b) { b.checked = selectAll.checked; });
+      updateUI();
+    });
+  }
+
+  // ── Per-row checkbox — event delegation on the section ─────────────────
+  // Delegation survives any future partial re-renders within the section.
+  var section = document.getElementById('section-' + sid);
+  if (section) {
+    section.addEventListener('change', function (evt) {
+      if (evt.target && evt.target.classList.contains('job-checkbox-' + sid)) {
+        updateUI();
+      }
+    });
+  }
+
+  // ── Confirm dialog via htmx:confirm ────────────────────────────────────
+  // Intercepts the HTMX confirm step to include the live selection count
+  // in the message, making it clear exactly what will be acted upon.
+var form = document.getElementById('finance-form-' + sid);
+  if (form) {
+    form.addEventListener('htmx:confirm', function (evt) {
+      // BUG FIX: Ignore events bubbling up from inner buttons (like Load ID)
+      if (evt.target !== form) return;
+
+      var n       = getBoxes().filter(function (b) { return b.checked; }).length;
+      var message = 'Apply "' + baseLabel + '" to ' + n +
+                    ' selected job' + (n === 1 ? '' : 's') + '?\n\n' +
+                    'A JobEvent will be written for each job. This cannot be undone.';
+      if (!window.confirm(message)) evt.preventDefault();
+    });
+
+  // ── Initialise on first paint / after HTMX re-swap ─────────────────────
+  updateUI();
+
+}());
+</script>

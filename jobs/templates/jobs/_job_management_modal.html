@@ -1,0 +1,299 @@
+{% comment %}
+─────────────────────────────────────────────────────────────────────────
+_job_management_modal.html  —  Finance: per-job management modal
+─────────────────────────────────────────────────────────────────────────
+Fetched by hx-get on the load_id button in _finance_section.html.
+Swapped into #modal-container (innerHTML) at the bottom of the dashboard.
+
+The partial renders its own full-screen fixed overlay inside the container.
+Because the container is inside <main>, the overlay uses `position: fixed`
+and `z-index: 50` to cover the whole viewport correctly.
+
+Closing the modal:
+  • Click the × button   → clears #modal-container innerHTML (no round-trip)
+  • Click the backdrop   → same
+
+Action HTMX contract (both Revert and Soft Delete):
+  hx-post      → the action URL
+  hx-confirm   → native browser confirm dialog (prevents accidents)
+  hx-target    → #modal-container (target for the response)
+  hx-swap      → innerHTML
+  On success: views return HX-Refresh: true → HTMX calls location.reload()
+  This guarantees the dashboard reflects the new state perfectly regardless
+  of which sections the job has moved across or been removed from.
+
+Context variables:
+  job              — Job instance (any status, including terminal)
+  job_status       — JobStatus enum
+  revert_to_status — str | None — target status for revert, or None
+  revert_to_label  — str — human-readable label for revert_to_status
+  can_revert       — bool — True if a revert target is defined
+─────────────────────────────────────────────────────────────────────────
+{% endcomment %}
+
+{% load tz %}
+
+{# ── Full-screen overlay ──────────────────────────────────────────────────── #}
+{% comment %}
+   Fixed position covers the viewport. Clicking the semi-transparent backdrop
+   (i.e. the overlay div itself, not the card) clears the modal container.
+   The `if(event.target===this)` guard prevents card clicks bubbling up.
+{% endcomment %}
+<div
+  class="fixed inset-0 z-50 flex items-center justify-center px-4 animate-fade-in"
+  style="background: rgba(7, 11, 22, 0.75); backdrop-filter: blur(4px);"
+  onclick="if(event.target===this) document.getElementById('modal-container').innerHTML=''"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Manage Job {{ job.load_id }}"
+>
+
+  {# ── Modal card ──────────────────────────────────────────────────────────── #}
+  <div class="relative w-full max-w-md rounded-2xl border border-fleet-border
+              bg-fleet-surface overflow-hidden"
+       style="box-shadow: 0 25px 60px rgba(0,0,0,0.6), 0 0 0 1px rgba(30,58,95,0.8);">
+
+    {# Amber top-accent bar — matches the ops queue card style #}
+    <div class="absolute top-0 inset-x-0 h-0.5 bg-fleet-amber opacity-80"></div>
+
+    {# ── MODAL HEADER ─────────────────────────────────────────────────────── #}
+    <div class="flex items-start justify-between gap-3 px-5 pt-5 pb-4 border-b border-fleet-divider">
+
+      <div class="min-w-0">
+        {# Eyebrow label #}
+        <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          Job Management
+        </p>
+
+        {# Load ID — the job's immutable identity #}
+        <p class="font-mono font-600 text-fleet-amber text-xl leading-none mb-2.5">
+          {{ job.load_id }}
+        </p>
+
+        {# Driver identity + claimed timestamp #}
+        <div class="flex items-center gap-2 flex-wrap">
+          <div class="w-5 h-5 rounded-full bg-fleet-elevated border border-fleet-border
+                      flex items-center justify-center flex-shrink-0">
+            <span class="text-[9px] font-mono text-fleet-amber font-600">
+              {{ job.claimed_by.display_name|first|upper }}
+            </span>
+          </div>
+          <span class="text-xs text-fleet-text font-medium">
+            {{ job.claimed_by.display_name }}
+          </span>
+          <span class="text-[10px] font-mono text-fleet-muted">
+            · {% localtime on %}{{ job.claimed_at|date:"d M Y, H:i" }}{% endlocaltime %}
+          </span>
+        </div>
+      </div>
+
+      {# Close button — clears the modal container without a round-trip #}
+      <button
+        type="button"
+        onclick="document.getElementById('modal-container').innerHTML=''"
+        class="flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center
+               text-fleet-muted hover:text-fleet-text hover:bg-fleet-elevated
+               transition-colors duration-150 focus:outline-none focus:ring-2
+               focus:ring-fleet-border/50 mt-0.5"
+        aria-label="Close modal"
+      >
+        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75
+                   0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06
+                   10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
+        </svg>
+      </button>
+
+    </div>
+
+    {# ── MODAL BODY ───────────────────────────────────────────────────────── #}
+    <div class="px-5 py-4 space-y-4">
+
+      {# ── Current Status ───────────────────────────────────────────────── #}
+      <div class="flex items-center justify-between">
+        <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest">
+          Current Status
+        </p>
+        <span class="inline-flex items-center px-2.5 py-1 rounded-full
+                     text-[11px] font-600 font-display tracking-wide text-white"
+              style="background-color:
+                {% if job.status == 'CLAIMED'       %}#6366f1
+                {% elif job.status == 'PENDING_REVIEW' %}#f59e0b
+                {% elif job.status == 'APPROVED'     %}#10b981
+                {% elif job.status == 'CX_PAID'      %}#3b82f6
+                {% elif job.status == 'READY_TO_PAY' %}#8b5cf6
+                {% elif job.status == 'PAID_OUT'     %}#059669
+                {% else %}#ef4444{% endif %};">
+          {{ job.get_status_display }}
+        </span>
+      </div>
+
+      {# ── Company + Route (summary) ─────────────────────────────────────── #}
+      {% if job.company_name or job.pickup_location or job.dropoff_location %}
+      <div class="rounded-lg border border-fleet-border bg-fleet-bg/60 px-4 py-3 space-y-2">
+        {% if job.company_name %}
+        <div class="flex items-center gap-2 text-xs">
+          <span class="font-mono text-fleet-muted uppercase tracking-widest text-[10px] w-14 flex-shrink-0">Company</span>
+          <span class="text-fleet-text truncate">{{ job.company_name }}</span>
+        </div>
+        {% endif %}
+        {% if job.pickup_location or job.dropoff_location %}
+        <div class="flex items-start gap-2 text-xs">
+          <span class="font-mono text-fleet-muted uppercase tracking-widest text-[10px] w-14 flex-shrink-0 mt-0.5">Route</span>
+          <div class="flex items-center gap-1.5 min-w-0 text-fleet-text">
+            <span class="truncate">{{ job.pickup_location|default:"TBC" }}</span>
+            <svg class="flex-shrink-0 w-2.5 h-2.5 text-fleet-faint"
+                 xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd"
+                    d="M3 10a.75.75 0 01.75-.75h10.638L10.23 5.29a.75.75 0 111.04-1.08l5.5
+                       5.25a.75.75 0 010 1.08l-5.5 5.25a.75.75 0 11-1.04-1.08l4.158-3.96H3.75
+                       A.75.75 0 013 10z"
+                    clip-rule="evenodd"/>
+            </svg>
+            <span class="truncate">{{ job.dropoff_location|default:"TBC" }}</span>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {# ── Financial Summary ─────────────────────────────────────────────── #}
+      {% with variance=job.price_variance %}
+      <div class="rounded-lg border overflow-hidden
+                  {% if variance > 0 %}border-red-500/25 bg-red-500/5
+                  {% else %}border-emerald-500/20 bg-emerald-500/5{% endif %}">
+        <div class="grid grid-cols-3 divide-x
+                    {% if variance > 0 %}divide-red-500/20{% else %}divide-emerald-500/15{% endif %}">
+
+          <div class="px-3 py-3 text-center">
+            <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">CX Rate</p>
+            <p class="font-mono font-600 text-fleet-text text-sm">£{{ job.cx_price|floatformat:2 }}</p>
+          </div>
+
+          <div class="px-3 py-3 text-center">
+            <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">Driver £</p>
+            <p class="font-mono font-600 text-fleet-text text-sm">£{{ job.driver_price|floatformat:2 }}</p>
+          </div>
+
+          <div class="px-3 py-3 text-center">
+            <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">Variance</p>
+            {% if variance > 0 %}
+              <p class="font-mono font-700 text-sm" style="color:#ef4444;">+£{{ variance|floatformat:2 }}</p>
+              <p class="text-[9px] font-mono text-red-400/70 mt-0.5">Over rate</p>
+            {% elif variance == 0 %}
+              <p class="font-mono font-700 text-sm text-emerald-400">£0.00</p>
+              <p class="text-[9px] font-mono text-emerald-400/70 mt-0.5">At rate</p>
+            {% else %}
+              <p class="font-mono font-700 text-sm text-emerald-400">-£{{ variance|floatformat:2|slice:"1:" }}</p>
+              <p class="text-[9px] font-mono text-emerald-400/70 mt-0.5">Under rate</p>
+            {% endif %}
+          </div>
+
+        </div>
+      </div>
+      {% endwith %}
+
+      {# ── Approved by (if applicable) ──────────────────────────────────── #}
+      {% if job.approved_by %}
+      <p class="text-[11px] font-mono text-fleet-muted">
+        Approved by
+        <span class="text-fleet-text">
+          {{ job.approved_by.get_full_name|default:job.approved_by.username }}
+        </span>
+      </p>
+      {% endif %}
+
+      {# ── Revert warning banner ─────────────────────────────────────────── #}
+      {% if can_revert %}
+      <div class="flex items-start gap-2 px-3 py-2.5 rounded-lg
+                  border border-fleet-amber/25 bg-fleet-amber/5">
+        <svg class="flex-shrink-0 mt-0.5 w-3.5 h-3.5 text-fleet-amber"
+             xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17
+                   2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10
+                   5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0
+                   9a1 1 0 100-2 1 1 0 000 2z"
+                clip-rule="evenodd"/>
+        </svg>
+        <p class="text-[11px] font-mono text-fleet-amber leading-snug">
+          Reverting bypasses the normal state machine and writes a manager-override
+          note to the audit trail. Use only to correct a processing error.
+        </p>
+      </div>
+      {% endif %}
+
+    </div>{# /modal body #}
+
+    {# ── MODAL FOOTER — actions ────────────────────────────────────────────── #}
+    <div class="px-5 py-4 border-t border-fleet-divider bg-fleet-bg/40
+                flex items-center justify-between gap-3">
+
+      {# ── LEFT: Soft Delete (destructive) ─────────────────────────────────── #}
+      <button
+        type="button"
+        hx-post="{% url 'jobs:finance_soft_delete' job.pk %}"
+        hx-target="#modal-container"
+        hx-swap="innerHTML"
+        hx-indicator="#htmx-indicator"
+        hx-confirm="Soft-delete Job {{ job.load_id }} ({{ job.claimed_by.display_name }})? The job will be moved to the deletion bin and disappear from all dashboards. This cannot be easily undone."
+        class="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-600
+               font-display border border-red-500/40 text-red-400 bg-red-500/10
+               hover:bg-red-500/20 hover:border-red-500/60 active:scale-95
+               transition-all duration-150 focus:outline-none focus:ring-2
+               focus:ring-red-500/30 disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        {# Trash icon #}
+        <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M8.75 1A2.75 2.75 0 006 3.75v.443c-.795.077-1.584.176-2.365.298a.75.75
+                   0 10.23 1.482l.149-.022.841 10.518A2.75 2.75 0 007.596 19h4.807a2.75 2.75
+                   0 002.742-2.53l.841-10.52.149.023a.75.75 0 00.23-1.482A41.03 41.03 0
+                   0014 4.193V3.75A2.75 2.75 0 0011.25 1h-2.5zM10 4c.84 0 1.673.025
+                   2.5.075V3.75c0-.69-.56-1.25-1.25-1.25h-2.5c-.69 0-1.25.56-1.25
+                   1.25v.325C8.327 4.025 9.16 4 10 4zM8.58 7.72a.75.75 0 00-1.5.06l.3
+                   7.5a.75.75 0 101.5-.06l-.3-7.5zm4.34.06a.75.75 0 10-1.5-.06l-.3
+                   7.5a.75.75 0 101.5.06l.3-7.5z"
+                clip-rule="evenodd"/>
+        </svg>
+        Soft Delete
+      </button>
+
+      {# ── RIGHT: Revert Status (shown only if a backward step is defined) ─── #}
+      {% if can_revert %}
+      <button
+        type="button"
+        hx-post="{% url 'jobs:revert_job_status' job.pk %}"
+        hx-target="#modal-container"
+        hx-swap="innerHTML"
+        hx-indicator="#htmx-indicator"
+        hx-confirm="Revert Job {{ job.load_id }} from '{{ job.get_status_display }}' back to '{{ revert_to_label }}'? This is a manager override and will be recorded in the audit trail."
+        class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-600
+               font-display border border-fleet-amber/40 text-fleet-amber bg-fleet-amber/10
+               hover:bg-fleet-amber/20 hover:border-fleet-amber/60 active:scale-95
+               transition-all duration-150 focus:outline-none focus:ring-2
+               focus:ring-fleet-amber/30 disabled:opacity-40 disabled:cursor-not-allowed"
+      >
+        {# Undo / revert icon #}
+        <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M7.793 2.232a.75.75 0 01-.025 1.06L3.622 7.25h10.003a5.375 5.375 0 010
+                   10.75H10.75a.75.75 0 010-1.5h2.875a3.875 3.875 0 000-7.75H3.622l4.146
+                   3.957a.75.75 0 01-1.036 1.085l-5.5-5.25a.75.75 0 010-1.085l5.5-5.25a.75.75
+                   0 011.06.025z"
+                clip-rule="evenodd"/>
+        </svg>
+        Revert to {{ revert_to_label }}
+      </button>
+      {% else %}
+      {# No revert available (terminal status or top of revertible range) #}
+      <p class="text-[11px] font-mono text-fleet-faint italic">
+        No revert available for {{ job.get_status_display }}.
+      </p>
+      {% endif %}
+
+    </div>
+
+  </div>{# /modal card #}
+
+</div>{# /overlay #}

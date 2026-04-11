@@ -591,3 +591,586 @@ def correct_and_approve_job(request: HttpRequest, job_id: int) -> HttpResponse:
 
     # Empty 200 — HTMX removes the card from the queue.
     return HttpResponse(status=200)
+"""
+Finance Dashboard Views
+================================================================
+
+New additions:
+  • _SECTION_CONFIGS      — module-level config dict; single source of truth
+                            for all section-specific values (status, labels,
+                            HX-Trigger event names). Consumed by both
+                            _do_bulk_transition and finance_section_refresh.
+
+  • _FINANCE_REVERSE_TRANSITIONS
+                          — backward step map for the revert feature.
+                            Deliberately kept separate from VALID_TRANSITIONS;
+                            reverting is a manager override, not a normal flow.
+
+  • _build_section_context — pure helper that builds the _finance_section.html
+                            context dict from a section_id + driver filter.
+                            DRY: both the bulk views and the refresh view use it.
+
+  • finance_section_refresh (GET)
+                          — lightweight GET view that re-renders one section
+                            partial. Called by sections' hx-trigger listeners
+                            when they receive the HX-Trigger event fired by a
+                            sibling section's successful bulk action.
+
+  • job_management_modal  (GET)  — returns the inline management modal partial.
+  • revert_job_status     (POST) — manager override: steps a job one status back.
+                                   Bypasses VALID_TRANSITIONS deliberately;
+                                   writes a JobEvent manually for full audit.
+  • finance_soft_delete   (POST) — soft-deletes a job from the finance dashboard.
+
+HX-Trigger / cross-section sync contract:
+  bulk_mark_cx_paid      succeeds → fires 'refresh-section-cx-paid' header
+  bulk_mark_ready_to_pay succeeds → fires 'refresh-section-ready' header
+  bulk_mark_paid_out     succeeds → no next section (PAID_OUT is terminal)
+
+  Each section's <section> element listens for its own refresh event:
+    hx-trigger="refresh-section-{id} from:body"
+    hx-get="/finance/section/{id}/"
+    hx-swap="outerHTML"
+  When the event fires, HTMX fetches a fresh render of just that section.
+
+HX-Refresh contract (modal actions):
+  revert_job_status  and  finance_soft_delete  return HX-Refresh: true.
+  This is the safest response: either action can move a job across sections
+  or remove it entirely, so a full dashboard reload guarantees a clean state.
+"""
+
+# ─── Additional imports (all already present in views.py) ─────────────────────
+# from decimal import Decimal
+# from django.db.models import Sum
+# from .models import Driver, EventType, Job, JobEvent, JobStatus
+
+
+# =============================================================================
+# MODULE-LEVEL CONSTANTS
+# =============================================================================
+
+# Maps section_id (as it appears in URLs and template IDs) to its full config.
+# Every finance view that needs to know about a section reads from here —
+# no magic strings scattered across view bodies.
+_SECTION_CONFIGS: dict[str, dict] = {
+    'approved': {
+        'status':          JobStatus.APPROVED,
+        'title':           'Approved — Awaiting CX Payment',
+        'action_url_name': 'jobs:bulk_mark_cx_paid',
+        'action_label':    'Mark CX Paid',
+        'action_color':    'blue',
+        # HX-Trigger event to fire on success — tells the NEXT section to refresh.
+        'success_trigger': 'refresh-section-cx-paid',
+    },
+    'cx-paid': {
+        'status':          JobStatus.CX_PAID,
+        'title':           'CX Paid — Awaiting Driver Payment',
+        'action_url_name': 'jobs:bulk_mark_ready_to_pay',
+        'action_label':    'Mark Ready to Pay',
+        'action_color':    'purple',
+        'success_trigger': 'refresh-section-ready',
+    },
+    'ready': {
+        'status':          JobStatus.READY_TO_PAY,
+        'title':           'Ready to Pay — Pending Disbursement',
+        'action_url_name': 'jobs:bulk_mark_paid_out',
+        'action_label':    'Mark Paid Out',
+        'action_color':    'emerald',
+        # PAID_OUT is terminal — no downstream section exists to refresh.
+        'success_trigger': None,
+    },
+}
+
+# Backward step map for the status revert feature.
+# Kept separate from VALID_TRANSITIONS — a revert is a deliberate manager
+# override that bypasses the forward-only state machine. If we need to revert
+# further back in future (PENDING_REVIEW → CLAIMED), add it here only.
+_FINANCE_REVERSE_TRANSITIONS: dict[str, str] = {
+    JobStatus.PAID_OUT:     JobStatus.READY_TO_PAY,
+    JobStatus.READY_TO_PAY: JobStatus.CX_PAID,
+    JobStatus.CX_PAID:      JobStatus.APPROVED,
+    JobStatus.APPROVED:     JobStatus.PENDING_REVIEW,
+}
+
+
+# =============================================================================
+# SHARED HELPERS
+# =============================================================================
+
+def _build_section_context(
+    section_id: str,
+    selected_driver_id: str = '',
+    *,
+    bulk_errors: list | None = None,
+    success_count: int = 0,
+) -> dict:
+    """
+    Builds and returns the complete context dict for _finance_section.html.
+
+    Performs the DB query for remaining jobs in the section's status,
+    applies the driver filter if provided, and aggregates the section total.
+
+    Called by both _do_bulk_transition (returns section after acting on it)
+    and finance_section_refresh (returns section in response to HX-Trigger).
+
+    Args:
+        section_id:         One of 'approved' | 'cx-paid' | 'ready'.
+        selected_driver_id: Driver PK as string, or '' for no filter.
+        bulk_errors:        Per-job error messages from the previous action.
+        success_count:      Number of jobs transitioned in the previous action.
+    """
+    from django.db.models import Sum
+
+    config = _SECTION_CONFIGS[section_id]
+
+    qs = (
+        Job.objects
+        .filter(status=config['status'])
+        .select_related('claimed_by', 'approved_by')
+        .order_by('claimed_at')
+    )
+
+    if selected_driver_id:
+        try:
+            qs = qs.filter(claimed_by_id=int(selected_driver_id))
+        except (ValueError, TypeError):
+            selected_driver_id = ''
+
+    section_total = qs.aggregate(t=Sum('driver_price'))['t'] or Decimal('0.00')
+
+    return {
+        'section_jobs':        qs,
+        'section_total':       section_total,
+        'section_id':          section_id,
+        'section_title':       config['title'],
+        'action_url':          config['action_url_name'],
+        'action_label':        config['action_label'],
+        'action_color':        config['action_color'],
+        'selected_driver_id':  selected_driver_id,
+        'bulk_errors':         bulk_errors or [],
+        'success_count':       success_count,
+    }
+
+
+# =============================================================================
+# FINANCE DASHBOARD
+# =============================================================================
+
+@manager_required
+@require_GET
+def finance_dashboard(request: HttpRequest) -> HttpResponse:
+    """
+    Finance reconciliation dashboard.
+
+    Renders three status sections side-by-side (stacked on mobile):
+      APPROVED      — approved but CX haven't paid us yet
+      CX_PAID       — CX has paid; we now owe the driver
+      READY_TO_PAY  — confirmed ready for driver disbursement
+
+    Supports optional driver filtering via ?driver=<pk> GET param.
+    The selected_driver_id is passed into each section partial so that
+    hx-trigger-driven refresh GETs preserve the filter without JS.
+
+    Context:
+      approved_jobs      — QuerySet[Job] — APPROVED
+      cx_paid_jobs       — QuerySet[Job] — CX_PAID
+      ready_jobs         — QuerySet[Job] — READY_TO_PAY
+      approved_total     — Decimal: Σ driver_price for approved_jobs
+      cx_paid_total      — Decimal: Σ driver_price for cx_paid_jobs
+      ready_total        — Decimal: Σ driver_price for ready_jobs
+      pipeline_total     — Decimal: aggregate liability, all three sections
+      drivers            — Drivers with finance-pipeline jobs (filter dropdown)
+      selected_driver_id — str: active filter PK, or ''
+      job_status         — JobStatus enum for template comparisons
+    """
+    from django.db.models import Sum
+
+    driver_id = request.GET.get('driver', '').strip()
+
+    finance_statuses = [JobStatus.APPROVED, JobStatus.CX_PAID, JobStatus.READY_TO_PAY]
+
+    base_qs = (
+        Job.objects
+        .filter(status__in=finance_statuses)
+        .select_related('claimed_by', 'approved_by')
+        .order_by('claimed_at')
+    )
+
+    if driver_id:
+        try:
+            base_qs = base_qs.filter(claimed_by_id=int(driver_id))
+        except (ValueError, TypeError):
+            driver_id = ''
+
+    approved_jobs = base_qs.filter(status=JobStatus.APPROVED)
+    cx_paid_jobs  = base_qs.filter(status=JobStatus.CX_PAID)
+    ready_jobs    = base_qs.filter(status=JobStatus.READY_TO_PAY)
+
+    zero = Decimal('0.00')
+    approved_total = approved_jobs.aggregate(t=Sum('driver_price'))['t'] or zero
+    cx_paid_total  = cx_paid_jobs.aggregate(t=Sum('driver_price'))['t'] or zero
+    ready_total    = ready_jobs.aggregate(t=Sum('driver_price'))['t'] or zero
+
+    # Drivers with finance-pipeline work for the filter dropdown.
+    # Explicit is_deleted=False because FK traversal bypasses ActiveJobManager.
+    drivers_with_work = (
+        Driver.objects
+        .filter(jobs__status__in=finance_statuses, jobs__is_deleted=False)
+        .distinct()
+        .order_by('display_name')
+    )
+
+    context = {
+        'approved_jobs':      approved_jobs,
+        'cx_paid_jobs':       cx_paid_jobs,
+        'ready_jobs':         ready_jobs,
+        'approved_total':     approved_total,
+        'cx_paid_total':      cx_paid_total,
+        'ready_total':        ready_total,
+        'pipeline_total':     approved_total + cx_paid_total + ready_total,
+        'drivers':            drivers_with_work,
+        'selected_driver_id': driver_id,
+        'job_status':         JobStatus,
+    }
+    return render(request, 'jobs/finance_dashboard.html', context)
+
+
+# =============================================================================
+# SECTION REFRESH VIEW  (GET — driven by HX-Trigger events)
+# =============================================================================
+
+@manager_required
+@require_GET
+def finance_section_refresh(request: HttpRequest, section_id: str) -> HttpResponse:
+    """
+    Re-renders a single finance section partial in response to an HX-Trigger
+    event fired by a sibling section's successful bulk action.
+
+    HTMX wires this automatically: each <section> element has:
+      hx-trigger="refresh-section-{id} from:body"
+      hx-get="/finance/section/{id}/?driver=..."
+      hx-swap="outerHTML"
+
+    When a bulk action in the approved section fires HX-Trigger:
+    refresh-section-cx-paid, the cx-paid section's listener fires this GET,
+    and HTMX replaces the stale section with the freshly queried one.
+
+    The ?driver= param is baked into the hx-get URL at render time by the
+    template, so the filter is preserved across cross-section refreshes
+    without any JavaScript involvement.
+
+    URL arg:
+        section_id — one of 'approved' | 'cx-paid' | 'ready'
+    """
+    if section_id not in _SECTION_CONFIGS:
+        from django.http import Http404
+        raise Http404(f"Unknown finance section: {section_id!r}")
+
+    driver_id = request.GET.get('driver', '').strip()
+    ctx = _build_section_context(section_id, driver_id)
+    return render(request, 'jobs/_finance_section.html', ctx)
+
+
+# =============================================================================
+# BULK TRANSITION ENGINE
+# =============================================================================
+
+def _do_bulk_transition(
+    request: HttpRequest,
+    *,
+    from_section_id: str,
+    from_status: str,
+    to_status: str,
+    audit_note: str,
+) -> HttpResponse:
+    """
+    Shared engine for all three bulk finance transition views.
+
+    Processes each selected job individually through job.transition_to() so
+    that VALID_TRANSITIONS is enforced per job and a JobEvent is written for
+    every single state change. Never uses bulk_update() — partial failures
+    are caught per-job and reported without aborting the rest of the batch.
+
+    On success, adds an HX-Trigger response header that tells the downstream
+    section to refresh itself via its own hx-trigger listener. This is the
+    fix for the cross-section sync bug: the source section is updated via
+    the direct outerHTML swap; the destination section is updated via the
+    HX-Trigger event.
+
+    Args:
+        from_section_id: The section_id whose config to use (e.g. 'approved').
+        from_status:     Status the jobs must currently be in.
+        to_status:       Status to transition them into.
+        audit_note:      Note written to JobEvent; supports {actor} placeholder.
+    """
+    job_ids_raw        = request.POST.getlist('job_ids')
+    selected_driver_id = request.POST.get('selected_driver_id', '').strip()
+
+    errors: list[str] = []
+    success_count: int = 0
+    actor_name = request.user.get_full_name() or request.user.username
+
+    if not job_ids_raw:
+        errors.append("No jobs selected. Tick at least one row and try again.")
+    else:
+        # Fetch only jobs still in the expected status.
+        # Concurrent sessions or webhooks may have already advanced some.
+        jobs_to_transition = (
+            Job.objects
+            .filter(pk__in=job_ids_raw, status=from_status)
+            .select_related('claimed_by')
+        )
+
+        for job in jobs_to_transition:
+            try:
+                job.transition_to(
+                    new_status=to_status,
+                    actor=request.user,
+                    note=audit_note.format(actor=actor_name),
+                )
+                success_count += 1
+            except ValidationError as exc:
+                errors.append(f"Job {job.load_id}: {exc}")
+                logger.error(
+                    "Finance bulk: Job %s (pk=%s) %s→%s failed for %s: %s",
+                    job.load_id, job.pk, from_status, to_status,
+                    request.user.username, exc,
+                )
+
+    if success_count:
+        logger.info(
+            "Finance: %s transitioned %d job(s) %s → %s.",
+            actor_name, success_count, from_status, to_status,
+        )
+
+    # Re-render the source section (now contains only remaining jobs).
+    ctx = _build_section_context(
+        from_section_id,
+        selected_driver_id,
+        bulk_errors=errors,
+        success_count=success_count,
+    )
+    response = render(request, 'jobs/_finance_section.html', ctx)
+
+    # Fire HX-Trigger to prompt the downstream section to refresh itself.
+    # Only fire if we actually moved jobs — no point refreshing if nothing changed.
+    trigger_event = _SECTION_CONFIGS[from_section_id]['success_trigger']
+    if trigger_event and success_count > 0:
+        response['HX-Trigger'] = trigger_event
+
+    return response
+
+
+# =============================================================================
+# BULK ACTION VIEWS
+# =============================================================================
+
+@manager_required
+@require_POST
+def bulk_mark_cx_paid(request: HttpRequest) -> HttpResponse:
+    """
+    Bulk-transitions APPROVED → CX_PAID.
+
+    Business meaning: "CX has paid us for these jobs."
+    Each job gets a JobEvent(CX_PAYMENT_RECEIVED) via transition_to().
+    On success, fires HX-Trigger: refresh-section-cx-paid so the CX_PAID
+    section refreshes itself automatically.
+    """
+    return _do_bulk_transition(
+        request,
+        from_section_id='approved',
+        from_status=JobStatus.APPROVED,
+        to_status=JobStatus.CX_PAID,
+        audit_note="CX payment received. Marked CX Paid by {actor}.",
+    )
+
+
+@manager_required
+@require_POST
+def bulk_mark_ready_to_pay(request: HttpRequest) -> HttpResponse:
+    """
+    Bulk-transitions CX_PAID → READY_TO_PAY.
+
+    Business meaning: "Reconciled and confirmed ready to pay the driver."
+    Each job gets a JobEvent(MARKED_READY) via transition_to().
+    On success, fires HX-Trigger: refresh-section-ready.
+    """
+    return _do_bulk_transition(
+        request,
+        from_section_id='cx-paid',
+        from_status=JobStatus.CX_PAID,
+        to_status=JobStatus.READY_TO_PAY,
+        audit_note="Reconciled and marked Ready to Pay by {actor}.",
+    )
+
+
+@manager_required
+@require_POST
+def bulk_mark_paid_out(request: HttpRequest) -> HttpResponse:
+    """
+    Bulk-transitions READY_TO_PAY → PAID_OUT.
+
+    Terminal finance step: "Driver has been paid."
+    Each job gets a JobEvent(DRIVER_PAID) via transition_to().
+    No HX-Trigger fired — PAID_OUT is terminal; no downstream section exists.
+    """
+    return _do_bulk_transition(
+        request,
+        from_section_id='ready',
+        from_status=JobStatus.READY_TO_PAY,
+        to_status=JobStatus.PAID_OUT,
+        audit_note="Driver paid out by {actor}.",
+    )
+
+
+# =============================================================================
+# JOB MANAGEMENT MODAL VIEWS
+# =============================================================================
+
+@manager_required
+@require_GET
+def job_management_modal(request: HttpRequest, job_id: int) -> HttpResponse:
+    """
+    Returns the job management modal partial for a specific job.
+
+    Fetched by hx-get on the load_id link in the finance table.
+    Swapped into #modal-container by HTMX.
+
+    The modal exposes two destructive actions:
+      Revert Status   — steps the job one status backwards (manager override).
+      Soft Delete     — moves the job to the 30-day deletion bin.
+
+    Context:
+      job              — Job instance
+      job_status       — JobStatus enum
+      revert_to_status — target status if revert is valid, or None
+      revert_to_label  — human-readable label for revert_to_status
+      can_revert       — bool: True if a backward transition is defined
+    """
+    job = get_object_or_404(Job, pk=job_id)
+
+    revert_to_status = _FINANCE_REVERSE_TRANSITIONS.get(job.status)
+    status_labels    = dict(JobStatus.choices)
+
+    context = {
+        'job':              job,
+        'job_status':       JobStatus,
+        'revert_to_status': revert_to_status,
+        'revert_to_label':  status_labels.get(revert_to_status, '') if revert_to_status else '',
+        'can_revert':       revert_to_status is not None,
+    }
+    return render(request, 'jobs/_job_management_modal.html', context)
+
+
+@manager_required
+@require_POST
+def revert_job_status(request: HttpRequest, job_id: int) -> HttpResponse:
+    """
+    Steps a job one status backwards — a deliberate manager override.
+
+    WHY THIS BYPASSES transition_to():
+        VALID_TRANSITIONS only defines forward paths (the happy path).
+        A revert is an exceptional correction, not a routine flow step.
+        We deliberately skip transition_to()'s guard and write the JobEvent
+        manually. The audit trail is therefore MORE explicit — the note
+        records that this is a bypass, who did it, and what changed.
+
+    Cleared side-effects on revert:
+        If reverting APPROVED → PENDING_REVIEW, we clear approved_by so the
+        job re-enters the ops queue in a clean state for re-review.
+
+    Returns:
+        HX-Refresh: true — safest response. A revert can move a job across
+        finance sections or back into the ops queue, so a full reload is the
+        only way to guarantee the dashboard reflects the new state correctly.
+    """
+    job = get_object_or_404(Job, pk=job_id)
+
+    new_status = _FINANCE_REVERSE_TRANSITIONS.get(job.status)
+    if not new_status:
+        return HttpResponse(
+            f"No revert target defined for status '{job.status}'.",
+            status=400,
+        )
+
+    old_status  = job.status
+    actor_name  = request.user.get_full_name() or request.user.username
+    status_labels = dict(JobStatus.choices)
+
+    # ── Apply the revert directly ──────────────────────────────────────────────
+    # Deliberate bypass of VALID_TRANSITIONS (see docstring).
+    # simple-history will snapshot the field diff automatically on save().
+    job.status = new_status
+
+    # Clear the approver stamp when walking back past APPROVED, so the job
+    # re-enters the review queue cleanly without a stale approved_by value.
+    if old_status == JobStatus.APPROVED and new_status == JobStatus.PENDING_REVIEW:
+        job.approved_by = None
+
+    job.save()
+
+    # ── Write explicit audit event ─────────────────────────────────────────────
+    JobEvent.objects.create(
+        job=job,
+        actor=request.user,
+        event_type=EventType.NOTE_ADDED,
+        from_status=old_status,
+        to_status=new_status,
+        note=(
+            f"Status manually reverted from "
+            f"'{status_labels[old_status]}' to '{status_labels[new_status]}' "
+            f"by {actor_name}. Manager override — bypasses normal state machine."
+        ),
+    )
+
+    logger.info(
+        "Finance: Manager %s reverted Job %s (pk=%s) from %s → %s.",
+        request.user.username, job.load_id, job_id, old_status, new_status,
+    )
+
+    response = HttpResponse(status=200)
+    response['HX-Refresh'] = 'true'
+    return response
+
+
+@manager_required
+@require_POST
+def finance_soft_delete(request: HttpRequest, job_id: int) -> HttpResponse:
+    """
+    Soft-deletes a job from the Finance Dashboard.
+
+    Calls job.soft_delete() which sets is_deleted=True, stamps deleted_at/
+    deleted_by, and writes a JobEvent(SOFT_DELETED). The job immediately
+    disappears from all standard queries via ActiveJobManager.
+
+    Returns:
+        HX-Refresh: true — the simplest correct response. Soft-deleting
+        removes the job from the current section and potentially from other
+        views, so a full reload is safer than a targeted partial swap.
+    """
+    job = get_object_or_404(Job, pk=job_id)
+
+    if job.is_deleted:
+        logger.warning(
+            "Finance: Manager %s attempted to soft-delete Job %s (pk=%s) "
+            "which is already deleted.",
+            request.user.username, job.load_id, job_id,
+        )
+        response = HttpResponse(status=200)
+        response['HX-Refresh'] = 'true'
+        return response
+
+    actor_name = request.user.get_full_name() or request.user.username
+    job.soft_delete(
+        actor=request.user,
+        note=f"Soft-deleted from Finance Dashboard by {actor_name}.",
+    )
+
+    logger.info(
+        "Finance: Manager %s soft-deleted Job %s (pk=%s).",
+        request.user.username, job.load_id, job_id,
+    )
+
+    response = HttpResponse(status=200)
+    response['HX-Refresh'] = 'true'
+    return response

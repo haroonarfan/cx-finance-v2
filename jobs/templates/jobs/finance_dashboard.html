@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% load tz %}
+
+{% block title %}Finance — FleetOps V2{% endblock %}
+
+{% comment %}
+   ══════════════════════════════════════════════════════════════════════════
+   FINANCE DASHBOARD  (v2 — cross-section sync + modal support)
+
+   Changes from v1:
+     • Each _finance_section.html now carries its own hx-trigger listener
+       for the refresh event fired by a sibling section's bulk action.
+       No JS plumbing needed here — it's all in the partials.
+     • #modal-container added at the bottom of <main>. The load_id links
+       in the section tables swap _job_management_modal.html into this div.
+       The modal renders its own full-screen overlay inside it.
+
+   Layout:
+     ┌──────────────────────────────────────────────────────────────┐
+     │  Page header  (title + pipeline summary strip)               │
+     ├──────────────────────────────────────────────────────────────┤
+     │  Driver filter bar                                           │
+     ├──────────────────────────────────────────────────────────────┤
+     │  Section: Approved — Awaiting CX Payment        (id=approved)│
+     ├──────────────────────────────────────────────────────────────┤
+     │  Section: CX Paid — Awaiting Driver Payment     (id=cx-paid) │
+     ├──────────────────────────────────────────────────────────────┤
+     │  Section: Ready to Pay — Pending Disbursement   (id=ready)   │
+     ├──────────────────────────────────────────────────────────────┤
+     │  #modal-container  (empty until a load_id link is clicked)   │
+     └──────────────────────────────────────────────────────────────┘
+
+   NOTE: Add a Finance link to base.html's <nav> for staff users:
+     {% if request.user.is_staff %}
+       <a href="{% url 'jobs:finance_dashboard' %}" class="px-3 py-1.5 ...">
+         Finance
+       </a>
+     {% endif %}
+   ══════════════════════════════════════════════════════════════════════════
+{% endcomment %}
+
+
+{% block content %}
+
+{# ── 1. Page header ─────────────────────────────────────────────────────── #}
+<div class="mb-6">
+  <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+
+    <div>
+      <p class="text-[11px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+        Manager · Finance
+      </p>
+      <h1 class="font-display font-700 text-2xl sm:text-3xl text-fleet-text leading-tight">
+        Reconciliation
+      </h1>
+    </div>
+
+    {% if request.user.is_staff %}
+    <a href="{% url 'admin:jobs_job_changelist' %}"
+       class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs
+              font-mono text-fleet-muted border border-fleet-border
+              hover:text-fleet-text hover:border-fleet-amber/40 transition-colors">
+      <svg class="w-3 h-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd"
+              d="M4.5 2A1.5 1.5 0 003 3.5v13A1.5 1.5 0 004.5 18h11a1.5 1.5
+                 0 001.5-1.5V7.621a1.5 1.5 0 00-.44-1.06l-4.12-4.122A1.5
+                 1.5 0 0011.378 2H4.5zm2.25 8.5a.75.75 0 000 1.5h6.5a.75.75
+                 0 000-1.5h-6.5zm0 3a.75.75 0 000 1.5h6.5a.75.75 0 000-1.5h-6.5z"
+              clip-rule="evenodd"/>
+      </svg>
+      All Jobs (Admin)
+    </a>
+    {% endif %}
+
+  </div>
+</div>
+
+
+{# ── 2. Pipeline summary strip ───────────────────────────────────────────── #}
+<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+
+  <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card px-4 py-3">
+    <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">Approved</p>
+    <p class="font-mono font-700 text-fleet-text text-base">£{{ approved_total|floatformat:2 }}</p>
+    <p class="text-[10px] font-mono text-fleet-muted mt-0.5">
+      {{ approved_jobs|length }} job{{ approved_jobs|length|pluralize }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-blue-500/20 bg-blue-500/5 shadow-card px-4 py-3">
+    <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">CX Paid</p>
+    <p class="font-mono font-700 text-blue-300 text-base">£{{ cx_paid_total|floatformat:2 }}</p>
+    <p class="text-[10px] font-mono text-fleet-muted mt-0.5">
+      {{ cx_paid_jobs|length }} job{{ cx_paid_jobs|length|pluralize }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-purple-500/20 bg-purple-500/5 shadow-card px-4 py-3">
+    <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">Ready to Pay</p>
+    <p class="font-mono font-700 text-purple-300 text-base">£{{ ready_total|floatformat:2 }}</p>
+    <p class="text-[10px] font-mono text-fleet-muted mt-0.5">
+      {{ ready_jobs|length }} job{{ ready_jobs|length|pluralize }}
+    </p>
+  </div>
+
+  <div class="rounded-xl border border-fleet-amber/20 bg-fleet-amber/5 shadow-card px-4 py-3">
+    <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1">Total Liability</p>
+    <p class="font-mono font-700 text-fleet-amber text-base">£{{ pipeline_total|floatformat:2 }}</p>
+    <p class="text-[10px] font-mono text-fleet-muted mt-0.5">All pipeline stages</p>
+  </div>
+
+</div>
+
+
+{# ── 3. Driver filter ────────────────────────────────────────────────────── #}
+{% if drivers %}
+<form method="get" action="{% url 'jobs:finance_dashboard' %}"
+      class="flex items-center gap-3 mb-6 p-4 rounded-xl border border-fleet-border
+             bg-fleet-surface shadow-card flex-wrap">
+
+  <svg class="flex-shrink-0 w-4 h-4 text-fleet-muted"
+       xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+    <path d="M10 8a3 3 0 100-6 3 3 0 000 6zM3.465 14.493a1.23 1.23 0 00.41 1.412A9.957
+             9.957 0 0010 18c2.31 0 4.438-.784 6.131-2.1.43-.333.604-.903.408-1.41a7.002
+             7.002 0 00-13.074.003z"/>
+  </svg>
+
+  <label for="driver-filter"
+         class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest flex-shrink-0">
+    Filter by driver
+  </label>
+
+  <select
+    id="driver-filter"
+    name="driver"
+    onchange="this.form.submit()"
+    class="flex-1 min-w-0 max-w-xs px-3 py-1.5 rounded-lg border border-fleet-border
+           bg-fleet-bg text-fleet-text text-sm font-mono
+           focus:outline-none focus:border-fleet-amber focus:ring-1 focus:ring-fleet-amber/40
+           transition-colors duration-150"
+  >
+    <option value="">All drivers</option>
+    {% for driver in drivers %}
+      <option value="{{ driver.pk }}"
+              {% if selected_driver_id == driver.pk|stringformat:"s" %}selected{% endif %}>
+        {{ driver.display_name }}
+      </option>
+    {% endfor %}
+  </select>
+
+  {% if selected_driver_id %}
+  <a href="{% url 'jobs:finance_dashboard' %}"
+     class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono
+            text-fleet-muted border border-fleet-border
+            hover:text-fleet-text hover:border-fleet-border/80 transition-colors flex-shrink-0">
+    <svg class="w-3 h-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+      <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75
+               0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06
+               10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
+    </svg>
+    Clear
+  </a>
+  {% endif %}
+
+</form>
+{% endif %}
+
+
+{# ── 4. Finance sections ─────────────────────────────────────────────────── #}
+{% comment %}
+   Each section is {% include %}-d via {% with %} so the single
+   _finance_section.html partial receives the correct per-section context.
+   The partial renders its own <section id="section-..."> element and
+   attaches its own hx-trigger listener for the cross-section refresh event.
+{% endcomment %}
+<div class="space-y-5">
+
+  {% include "jobs/_finance_section.html" with section_jobs=approved_jobs section_total=approved_total section_id="approved" section_title="Approved — Awaiting CX Payment" action_url="jobs:bulk_mark_cx_paid" action_label="Mark CX Paid" action_color="blue" selected_driver_id=selected_driver_id bulk_errors=None success_count=0%}
+
+  {% include "jobs/_finance_section.html" with section_jobs=cx_paid_jobs section_total=cx_paid_total section_id="cx-paid" section_title="CX Paid — Awaiting Driver Payment" action_url="jobs:bulk_mark_ready_to_pay" action_label="Mark Ready to Pay" action_color="purple" selected_driver_id=selected_driver_id bulk_errors=None success_count=0%}
+
+  {% include "jobs/_finance_section.html" with section_jobs=ready_jobs section_total=ready_total section_id="ready" section_title="Ready to Pay — Pending Disbursement" action_url="jobs:bulk_mark_paid_out" action_label="Mark Paid Out" action_color="emerald" selected_driver_id=selected_driver_id bulk_errors=None success_count=0 %}
+
+</div>
+
+
+{# ── 5. Modal container ──────────────────────────────────────────────────── #}
+{% comment %}
+   Empty on page load. HTMX swaps _job_management_modal.html into here
+   when a load_id link is clicked in any section table. The modal partial
+   renders its own full-screen fixed overlay inside this div, so the modal
+   visually covers the whole viewport even though the DOM node is at the
+   bottom of the content flow.
+{% endcomment %}
+<div id="modal-container"></div>
+
+{% endblock %}
