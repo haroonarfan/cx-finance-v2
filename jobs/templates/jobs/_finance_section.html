@@ -360,94 +360,97 @@ Context variables: (unchanged from v1 — see v1 docstring)
    border via border-l-2 + border-l-fleet-amber (also in the stylesheet).
    Both classes are used elsewhere on the page, guaranteeing they're compiled.
 {% endcomment %}
-<script>
-(function () {
-  'use strict';
+{# ── SECTION BEHAVIOUR SCRIPT ─────────────────────────────────────────────── #}
+  <script>
+  (function () {
+    'use strict';
 
-  var sid       = '{{ section_id|escapejs }}';
-  var total     = {{ section_jobs|length }};
-  var selectAll = document.getElementById('select-all-' + sid);
-  var counter   = document.getElementById('selection-count-' + sid);
-  var btn       = document.getElementById('bulk-action-btn-' + sid);
-  var btnLabel  = document.getElementById('bulk-btn-label-' + sid);
-  var baseLabel = btn ? (btn.dataset.actionLabel || '') : '';
+    var sid       = '{{ section_id|escapejs }}';
+    var total     = {{ section_jobs|length|default:0 }};
+    var selectAll = document.getElementById('select-all-' + sid);
+    var counter   = document.getElementById('selection-count-' + sid);
+    var btn       = document.getElementById('bulk-action-btn-' + sid);
+    var btnLabel  = document.getElementById('bulk-btn-label-' + sid);
+    var baseLabel = btn ? (btn.dataset.actionLabel || '') : '';
 
-  // ── Row highlight classes (concrete strings, no JIT variants) ──────────
-  // bg-fleet-elevated is #1a2540 — same as the hover colour but persistent.
-  // border-l-2 / border-l-fleet-amber give the amber left-accent tick.
-  var ROW_SELECTED_CLASSES   = ['bg-fleet-elevated', 'border-l-2', 'border-l-fleet-amber'];
-  var ROW_DESELECTED_CLASSES = ['bg-fleet-elevated', 'border-l-2', 'border-l-fleet-amber'];
+    // Split the classes so the background goes on the TR, and the border goes on the TD
+    var ROW_BG_CLASS = 'bg-fleet-elevated';
+    var CELL_BORDER_CLASSES = ['border-l-2', 'border-l-fleet-amber'];
 
-  function getBoxes() {
-    return Array.from(document.querySelectorAll('.job-checkbox-' + sid));
-  }
-
-  function updateUI() {
-    var boxes   = getBoxes();
-    var checked = boxes.filter(function (b) { return b.checked; });
-    var n       = checked.length;
-
-    // ── Row highlight (classList.toggle — Bug Fix #2) ───────────────────
-    boxes.forEach(function (b) {
-      var row = b.closest('tr');
-      if (!row) return;
-      ROW_SELECTED_CLASSES.forEach(function (cls) {
-        row.classList.toggle(cls, b.checked);
-      });
-    });
-
-    // ── Counter text ────────────────────────────────────────────────────
-    if (counter) counter.textContent = n + ' of ' + total + ' selected';
-
-    // ── Button state ────────────────────────────────────────────────────
-    if (btn)      btn.disabled = n === 0;
-    if (btnLabel) btnLabel.textContent = n > 0 ? baseLabel + ' (' + n + ')' : baseLabel;
-
-    // ── Select-all indeterminate / checked state ────────────────────────
-    if (selectAll) {
-      selectAll.indeterminate = n > 0 && n < total;
-      selectAll.checked       = total > 0 && n === total;
+    function getBoxes() {
+      return Array.from(document.querySelectorAll('.job-checkbox-' + sid));
     }
-  }
 
-  // ── Select-all toggle ───────────────────────────────────────────────────
-  if (selectAll) {
-    selectAll.addEventListener('change', function () {
-      getBoxes().forEach(function (b) { b.checked = selectAll.checked; });
-      updateUI();
-    });
-  }
+    function updateUI() {
+      var boxes   = getBoxes();
+      var checked = boxes.filter(function (b) { return b.checked; });
+      var n       = checked.length;
 
-  // ── Per-row checkbox — event delegation on the section ─────────────────
-  // Delegation survives any future partial re-renders within the section.
-  var section = document.getElementById('section-' + sid);
-  if (section) {
-    section.addEventListener('change', function (evt) {
-      if (evt.target && evt.target.classList.contains('job-checkbox-' + sid)) {
-        updateUI();
+      // ── Row highlight ───────────────────────────────────────────────────
+      boxes.forEach(function (b) {
+        var row = b.closest('tr');
+        if (!row) return;
+        
+        // 1. Toggle background color on the whole row
+        row.classList.toggle(ROW_BG_CLASS, b.checked);
+        
+        // 2. Toggle the left border ONLY on the first cell to bypass table bugs
+        var firstCell = row.firstElementChild;
+        if (firstCell) {
+          CELL_BORDER_CLASSES.forEach(function (cls) {
+            firstCell.classList.toggle(cls, b.checked);
+          });
+        }
+      });
+
+      // ── Counter text ────────────────────────────────────────────────────
+      if (counter) counter.textContent = n + ' of ' + total + ' selected';
+
+      // ── Button state ────────────────────────────────────────────────────
+      if (btn)      btn.disabled = n === 0;
+      if (btnLabel) btnLabel.textContent = n > 0 ? baseLabel + ' (' + n + ')' : baseLabel;
+
+      // ── Select-all indeterminate / checked state ────────────────────────
+      if (selectAll) {
+        selectAll.indeterminate = n > 0 && n < total;
+        selectAll.checked       = total > 0 && n === total;
       }
-    });
-  }
+    }
 
-  // ── Confirm dialog via htmx:confirm ────────────────────────────────────
-  // Intercepts the HTMX confirm step to include the live selection count
-  // in the message, making it clear exactly what will be acted upon.
-var form = document.getElementById('finance-form-' + sid);
-  if (form) {
-    form.addEventListener('htmx:confirm', function (evt) {
-      // BUG FIX: Ignore events bubbling up from inner buttons (like Load ID)
-      if (evt.target !== form) return;
+    // ── Select-all toggle ─────────────────────────────────────────────────
+    if (selectAll) {
+      selectAll.addEventListener('change', function () {
+        getBoxes().forEach(function (b) { b.checked = selectAll.checked; });
+        updateUI();
+      });
+    }
 
-      var n       = getBoxes().filter(function (b) { return b.checked; }).length;
-      var message = 'Apply "' + baseLabel + '" to ' + n +
-                    ' selected job' + (n === 1 ? '' : 's') + '?\n\n' +
-                    'A JobEvent will be written for each job. This cannot be undone.';
-      if (!window.confirm(message)) evt.preventDefault();
-    });
-  }
+    // ── Per-row checkbox (delegated) ──────────────────────────────────────
+    var section = document.getElementById('section-' + sid);
+    if (section) {
+      section.addEventListener('change', function (evt) {
+        if (evt.target && evt.target.classList.contains('job-checkbox-' + sid)) {
+          updateUI();
+        }
+      });
+    }
 
-  // ── Initialise on first paint / after HTMX re-swap ─────────────────────
-  updateUI();
+    // ── Confirm dialog via htmx:confirm ───────────────────────────────────
+    var form = document.getElementById('finance-form-' + sid);
+    if (form) {
+      form.addEventListener('htmx:confirm', function (evt) {
+        if (evt.target !== form) return;
 
-}());
-</script>
+        var n       = getBoxes().filter(function (b) { return b.checked; }).length;
+        var message = 'Apply "' + baseLabel + '" to ' + n +
+                      ' selected job' + (n === 1 ? '' : 's') + '?\n\n' +
+                      'A JobEvent will be written for each job. This cannot be undone.';
+        if (!window.confirm(message)) evt.preventDefault();
+      });
+    }
+
+    // ── Initialise on first paint ─────────────────────────────────────────
+    updateUI();
+
+  }());
+  </script>
