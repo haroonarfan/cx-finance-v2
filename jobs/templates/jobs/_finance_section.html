@@ -125,7 +125,7 @@ Context variables: (unchanged from v1 — see v1 docstring)
 
   {# ── TABLE or EMPTY STATE ────────────────────────────────────────────────── #}
   {% if section_jobs %}
-
+  {% if section_id != 'ready' %}
   <form
     id="finance-form-{{ section_id }}"
     hx-post="{% url action_url %}"
@@ -136,13 +136,14 @@ Context variables: (unchanged from v1 — see v1 docstring)
   >
     {% csrf_token %}
     <input type="hidden" name="selected_driver_id" value="{{ selected_driver_id }}">
-
+  {% endif %}
     <div class="overflow-x-auto mt-4">
       <table class="w-full text-sm" style="min-width: 700px;">
 
         {# ── THEAD ──────────────────────────────────────────────────────── #}
         <thead>
           <tr class="border-b border-fleet-divider bg-fleet-bg/50">
+            {% if section_id != 'ready' %}
             <th class="w-12 px-5 py-3 text-left">
               <input
                 type="checkbox"
@@ -151,6 +152,9 @@ Context variables: (unchanged from v1 — see v1 docstring)
                 class="w-3.5 h-3.5 rounded border-fleet-border bg-fleet-bg accent-fleet-amber cursor-pointer"
               />
             </th>
+            {% else %}
+            <th class="w-12 px-5 py-3"></th>
+            {% endif %}
             <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest whitespace-nowrap">Load ID</th>
             <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest">Driver</th>
             <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted uppercase tracking-widest hidden lg:table-cell">Company</th>
@@ -172,8 +176,9 @@ Context variables: (unchanged from v1 — see v1 docstring)
             data-driver-price="{{ job.driver_price }}"
             class="transition-colors duration-100 hover:bg-fleet-elevated"
           >
-            {# Checkbox #}
+            {# Checkbox — hidden for the read-only ready section #}
             <td class="w-12 px-5 py-4">
+              {% if section_id != 'ready' %}
               <input
                 type="checkbox"
                 name="job_ids"
@@ -181,6 +186,7 @@ Context variables: (unchanged from v1 — see v1 docstring)
                 class="job-checkbox-{{ section_id }} w-3.5 h-3.5 rounded
                        border-fleet-border bg-fleet-bg accent-fleet-amber cursor-pointer"
               />
+              {% endif %}
             </td>
 
             {# ── Load ID — opens the management modal ─────────────────── #}
@@ -285,42 +291,70 @@ Context variables: (unchanged from v1 — see v1 docstring)
     <div class="px-5 py-3 mt-1 border-t border-fleet-divider bg-fleet-bg/40
                 flex items-center justify-between gap-3 flex-wrap">
 
-      <span id="selection-count-{{ section_id }}" class="text-xs font-mono text-fleet-muted">
-        0 of {{ section_jobs|length }} selected
-      </span>
+      {% if section_id == 'ready' %}
 
-      <button
-        type="submit"
-        id="bulk-action-btn-{{ section_id }}"
-        disabled
-        data-action-label="{{ action_label }}"
-        class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm
-               font-600 font-display border transition-all duration-150
-               active:scale-95 focus:outline-none focus:ring-2
-               disabled:opacity-30 disabled:cursor-not-allowed disabled:active:scale-100
-               {% if action_color == 'blue' %}
-                 bg-blue-500/20 text-blue-300 border-blue-500/40
-                 hover:bg-blue-500/30 hover:border-blue-500/60 focus:ring-blue-500/30
-               {% elif action_color == 'purple' %}
-                 bg-purple-500/20 text-purple-300 border-purple-500/40
-                 hover:bg-purple-500/30 hover:border-purple-500/60 focus:ring-purple-500/30
-               {% else %}
-                 bg-emerald-500/20 text-emerald-300 border-emerald-500/40
-                 hover:bg-emerald-500/30 hover:border-emerald-500/60 focus:ring-emerald-500/30
-               {% endif %}"
-      >
-        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
-          <path fill-rule="evenodd"
-                d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
-                   01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
-                   7.48-9.817a.75.75 0 011.05-.143z"
-                clip-rule="evenodd"/>
-        </svg>
-        <span id="bulk-btn-label-{{ section_id }}">{{ action_label }}</span>
-      </button>
+        {# Read-only section — bulk actions disabled; handoff to Payroll Dashboard #}
+        <p class="text-xs font-mono text-fleet-muted">
+          {{ section_jobs|length }} job{{ section_jobs|length|pluralize }} awaiting disbursement
+        </p>
+
+        <a href="{% url 'jobs:payroll_dashboard' %}"
+           class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm
+                  font-600 font-display border border-fleet-border text-fleet-muted
+                  hover:text-fleet-text hover:border-fleet-amber/40
+                  active:scale-95 transition-all duration-150
+                  focus:outline-none focus:ring-2 focus:ring-fleet-border/50">
+          Process in Payroll Dashboard
+          <svg class="w-3.5 h-3.5" xmlns="http://www.w3.org/2000/svg"
+               viewBox="0 0 20 20" fill="currentColor">
+            <path fill-rule="evenodd"
+                  d="M3 10a.75.75 0 01.75-.75h10.638L10.23 5.29a.75.75 0
+                     111.04-1.08l5.5 5.25a.75.75 0 010 1.08l-5.5 5.25a.75.75
+                     0 11-1.04-1.08l4.158-3.96H3.75A.75.75 0 013 10z"
+                  clip-rule="evenodd"/>
+          </svg>
+        </a>
+
+      {% else %}
+
+        <span id="selection-count-{{ section_id }}" class="text-xs font-mono text-fleet-muted">
+          0 of {{ section_jobs|length }} selected
+        </span>
+
+        <button
+          type="submit"
+          id="bulk-action-btn-{{ section_id }}"
+          disabled
+          data-action-label="{{ action_label }}"
+          class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm
+                 font-600 font-display border transition-all duration-150
+                 active:scale-95 focus:outline-none focus:ring-2
+                 disabled:opacity-30 disabled:cursor-not-allowed disabled:active:scale-100
+                 {% if action_color == 'blue' %}
+                   bg-blue-500/20 text-blue-300 border-blue-500/40
+                   hover:bg-blue-500/30 hover:border-blue-500/60 focus:ring-blue-500/30
+                 {% elif action_color == 'purple' %}
+                   bg-purple-500/20 text-purple-300 border-purple-500/40
+                   hover:bg-purple-500/30 hover:border-purple-500/60 focus:ring-purple-500/30
+                 {% else %}
+                   bg-emerald-500/20 text-emerald-300 border-emerald-500/40
+                   hover:bg-emerald-500/30 hover:border-emerald-500/60 focus:ring-emerald-500/30
+                 {% endif %}"
+        >
+          <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+            <path fill-rule="evenodd"
+                  d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
+                     01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
+                     7.48-9.817a.75.75 0 011.05-.143z"
+                  clip-rule="evenodd"/>
+          </svg>
+          <span id="bulk-btn-label-{{ section_id }}">{{ action_label }}</span>
+        </button>
+
+      {% endif %}
 
     </div>
-  </form>
+  {% if section_id != 'ready' %}</form>{% endif %}
 
   {% else %}
 

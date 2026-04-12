@@ -1,0 +1,288 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _payroll_history.html  —  Payout History tab
+   ─────────────────────────────────────────────────────────────────────────
+   Context:
+     active_tab  — 'history'
+     filters     — dict from _parse_history_filters()
+     batches     — PayoutBatch queryset
+     summary     — aggregate dict (batch_count, total_payout, etc.)
+     batch_status — PayoutBatchStatus enum
+
+   Batch expand pattern:
+     Each batch row has an expand button. Clicking it fires hx-get to
+     batch_detail_panel?open=1, targeting the <tr id="detail-{pk}"> below.
+     A "Collapse" button inside the detail panel calls the same URL without
+     ?open=1 (or with open=0), which returns empty content — collapsing it.
+     The expand button also toggles its own aria-expanded attribute via JS
+     (one line, no framework).
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+
+{% load tz %}
+
+{# ── Tab bar ──────────────────────────────────────────────────────────────── #}
+{% include "jobs/_payroll_tab_bar.html" with active_tab=active_tab %}
+
+<div class="animate-fade-in">
+
+  {# ── Summary KPI strip ────────────────────────────────────────────────── #}
+  {% if summary.batch_count %}
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+
+    <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card p-4">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+        Batches
+      </p>
+      <p class="font-display font-700 text-2xl text-fleet-text">
+        {{ summary.batch_count }}
+      </p>
+    </div>
+
+    <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card p-4">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+        Total Paid Out
+      </p>
+      <p class="font-mono font-700 text-xl text-fleet-amber">
+        £{{ summary.total_payout|floatformat:2|default:"0.00" }}
+      </p>
+    </div>
+
+    <div class="rounded-xl border border-emerald-500/20 bg-emerald-500/5 shadow-card p-4">
+      <p class="text-[10px] font-mono text-emerald-400/80 uppercase tracking-widest mb-2">
+        Company Profit
+      </p>
+      <p class="font-mono font-700 text-xl" style="color:#10b981;">
+        £{{ summary.total_profit|floatformat:2|default:"0.00" }}
+      </p>
+    </div>
+
+    <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card p-4">
+      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+        VAT Retained
+      </p>
+      <p class="font-mono font-700 text-xl" style="color:#8b5cf6;">
+        £{{ summary.total_vat_kept|floatformat:2|default:"0.00" }}
+      </p>
+    </div>
+
+  </div>
+  {% endif %}
+
+  {# ── Filter bar ───────────────────────────────────────────────────────── #}
+  <div data-filter-bar
+       class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card
+              px-5 py-4 mb-5">
+    <div class="flex flex-col sm:flex-row sm:items-end gap-4 flex-wrap">
+
+      {# Date presets #}
+      <div>
+        <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+          Period
+        </p>
+        <input type="hidden" id="ph_date_preset" name="date_preset"
+               value="{{ filters.date_preset }}" />
+        <input type="hidden" id="ph_date_from"   name="date_from"
+               value="{{ filters.date_from|date:'Y-m-d' }}" />
+        <input type="hidden" id="ph_date_to"     name="date_to"
+               value="{{ filters.date_to|date:'Y-m-d' }}" />
+
+        <div class="flex items-center gap-1.5 flex-wrap">
+          {% for val, label in filters.presets %}
+          <button
+            type="button"
+            data-preset="{{ val }}"
+            hx-get="{% url 'jobs:payroll_history' %}"
+            hx-target="#tab-content"
+            hx-swap="innerHTML"
+            hx-include="[data-filter-bar]"
+            hx-indicator="#htmx-indicator"
+            hx-push-url="true"
+            onclick="phSetPreset('{{ val }}')"
+            class="ph-preset-btn px-3 py-1.5 rounded-lg text-xs font-mono border
+                   transition-all duration-150 focus:outline-none focus:ring-1
+                   focus:ring-fleet-amber/40
+                   {% if filters.date_preset == val %}
+                     border-fleet-amber text-fleet-amber bg-fleet-amber/10
+                   {% else %}
+                     border-fleet-border text-fleet-muted hover:text-fleet-text
+                   {% endif %}"
+          >{{ label }}</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      {# Custom range (shown only when preset == 'custom') #}
+      <div id="ph-custom-range"
+           class="flex items-end gap-3
+                  {% if filters.date_preset != 'custom' %}hidden{% endif %}">
+        <div>
+          <label class="block text-[10px] font-mono text-fleet-muted
+                        uppercase tracking-widest mb-1.5">From</label>
+          <input type="date" value="{{ filters.date_from|date:'Y-m-d' }}"
+                 class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+                        text-fleet-text text-xs font-mono focus:outline-none
+                        focus:border-fleet-amber focus:ring-1 focus:ring-fleet-amber/40"
+                 oninput="document.getElementById('ph_date_from').value=this.value" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-mono text-fleet-muted
+                        uppercase tracking-widest mb-1.5">To</label>
+          <input type="date" value="{{ filters.date_to|date:'Y-m-d' }}"
+                 class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+                        text-fleet-text text-xs font-mono focus:outline-none
+                        focus:border-fleet-amber focus:ring-1 focus:ring-fleet-amber/40"
+                 oninput="document.getElementById('ph_date_to').value=this.value" />
+        </div>
+        <button
+          hx-get="{% url 'jobs:payroll_history' %}"
+          hx-target="#tab-content"
+          hx-swap="innerHTML"
+          hx-include="[data-filter-bar]"
+          hx-indicator="#htmx-indicator"
+          hx-push-url="true"
+          class="px-4 py-2 rounded-lg border border-fleet-amber text-fleet-amber
+                 text-xs font-mono bg-fleet-amber/10 hover:bg-fleet-amber/20
+                 transition-colors focus:outline-none">
+          Apply
+        </button>
+      </div>
+
+      {# Driver filter #}
+      <div class="sm:ml-auto">
+        <label class="block text-[10px] font-mono text-fleet-muted
+                      uppercase tracking-widest mb-2">Driver</label>
+        <select
+          name="driver_id"
+          hx-get="{% url 'jobs:payroll_history' %}"
+          hx-target="#tab-content"
+          hx-swap="innerHTML"
+          hx-include="[data-filter-bar]"
+          hx-trigger="change"
+          hx-indicator="#htmx-indicator"
+          hx-push-url="true"
+          class="px-3 py-2 rounded-lg border border-fleet-border bg-fleet-bg
+                 text-fleet-text text-sm font-mono min-w-[180px]
+                 focus:outline-none focus:border-fleet-amber
+                 focus:ring-1 focus:ring-fleet-amber/40 appearance-none cursor-pointer"
+        >
+          <option value="" {% if not filters.driver_id %}selected{% endif %}>All Drivers</option>
+          {% for d in filters.all_drivers %}
+          <option value="{{ d.pk }}" {% if filters.driver_id == d.pk %}selected{% endif %}>
+            {{ d.display_name }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+    </div>
+  </div>
+
+  {# ── Batch table ──────────────────────────────────────────────────────── #}
+  <div class="rounded-xl border border-fleet-border bg-fleet-surface
+              shadow-card overflow-hidden">
+
+    <div class="flex items-center justify-between px-5 py-4 border-b border-fleet-divider">
+      <h3 class="font-display font-600 text-fleet-text text-sm">
+        Payout Batches
+      </h3>
+      <p class="text-[10px] font-mono text-fleet-muted">
+        {% localtime on %}
+          {{ filters.date_from|date:"d M Y" }} → {{ filters.date_to|date:"d M Y" }}
+        {% endlocaltime %}
+        · {{ batches|length }} batch{{ batches|length|pluralize:"es" }}
+      </p>
+    </div>
+
+    {% if batches %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm" id="batch-table">
+        <thead>
+          <tr class="border-b border-fleet-divider">
+            <th class="pl-5 pr-3 py-3 text-left w-8"></th>{# expand toggle #}
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest whitespace-nowrap">Batch</th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest whitespace-nowrap">Date</th>
+            <th class="px-3 py-3 text-left text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest">Driver</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest whitespace-nowrap">Jobs</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest whitespace-nowrap">Net Payout</th>
+            <th class="px-3 py-3 text-right text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest whitespace-nowrap">Profit</th>
+            <th class="px-3 py-3 pr-5 text-right text-[10px] font-mono text-fleet-muted
+                       uppercase tracking-widest">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for batch in batches %}
+          {# Batch row — hx-target is its own ID so it can be swapped by mark_batch_paid #}
+          {% include "jobs/_batch_history_row.html" with batch=batch batch_status=batch_status detail_open=False %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% else %}
+    <div class="flex flex-col items-center justify-center py-16 text-center">
+      <div class="w-12 h-12 rounded-xl border border-fleet-border bg-fleet-elevated
+                  flex items-center justify-center mb-4">
+        <svg class="w-6 h-6 text-fleet-faint" xmlns="http://www.w3.org/2000/svg"
+             fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round"
+                d="M2.25 18.75a60.07 60.07 0 0115.797 2.101c.727.198 1.453-.342
+                   1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 013 6h-.75m0 0v-.375
+                   c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0
+                   .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125
+                   1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75
+                   0 00-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 01-1.125
+                   -1.125V15m1.5 1.5v-.75A.75.75 0 003 15h-.75"/>
+        </svg>
+      </div>
+      <p class="font-display font-600 text-fleet-text mb-1 text-sm">No batches found</p>
+      <p class="text-xs text-fleet-muted max-w-xs">
+        No payout batches in the selected period. Adjust the filters or
+        generate a batch from the Pending Payouts tab.
+      </p>
+    </div>
+    {% endif %}
+
+  </div>
+</div>
+
+<script>
+function phSetPreset(preset) {
+  document.getElementById('ph_date_preset').value = preset;
+  const custom = document.getElementById('ph-custom-range');
+  if (custom) custom.classList.toggle('hidden', preset !== 'custom');
+  document.querySelectorAll('.ph-preset-btn').forEach(btn => {
+    const active = btn.dataset.preset === preset;
+    btn.classList.toggle('border-fleet-amber', active);
+    btn.classList.toggle('text-fleet-amber',   active);
+    btn.classList.toggle('bg-fleet-amber/10',  active);
+    btn.classList.toggle('border-fleet-border',!active);
+    btn.classList.toggle('text-fleet-muted',   !active);
+  });
+}
+
+// Toggle the expand button aria state after HTMX fills the detail row.
+document.addEventListener('htmx:afterSwap', function(e) {
+  const target = e.detail.target;
+  if (!target || !target.id.startsWith('detail-')) return;
+  const batchId  = target.id.replace('detail-', '');
+  const btn      = document.getElementById(`expand-btn-${batchId}`);
+  if (!btn) return;
+  const isOpen   = target.innerHTML.trim().length > 0;
+  btn.setAttribute('aria-expanded', isOpen);
+  btn.title = isOpen ? 'Collapse batch detail' : 'Expand batch detail';
+  // Swap chevron direction.
+  const chevron = btn.querySelector('.expand-chevron');
+  if (chevron) chevron.style.transform = isOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+  // Update the hx-get URL to toggle open state.
+  const base = `{% url 'jobs:batch_detail_panel' 0 %}`.replace('/0/', `/${batchId}/`);
+  btn.setAttribute('hx-get', isOpen ? base : `${base}?open=1`);
+  htmx.process(btn);
+});
+</script>

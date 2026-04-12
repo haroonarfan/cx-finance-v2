@@ -1,0 +1,345 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _payroll_pending.html  —  Pending Payouts tab
+   ─────────────────────────────────────────────────────────────────────────
+   Context:
+     active_tab    — 'pending' (used to set tab active state)
+     driver_groups — list of dicts from _build_pending_groups()
+     pending_count — total count of pending jobs across all drivers
+
+   Each driver group has a form whose POST goes to generate_payout_batch.
+   Job rows have checkboxes so the owner can exclude specific jobs.
+   A "Select All / None" toggle is driven by a tiny inline script.
+
+   On form POST success: HX-Refresh reloads the page (both tabs update).
+   On form POST failure: error rendered into #batch-error-{driver_id}.
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+
+{% load tz %}
+
+{# ── Tab bar (re-rendered by each tab partial for active state) ───────────── #}
+{% include "jobs/_payroll_tab_bar.html" with active_tab=active_tab %}
+
+{# ── Pending content ──────────────────────────────────────────────────────── #}
+<div class="space-y-5 animate-fade-in">
+
+  {% if driver_groups %}
+
+    {% for group in driver_groups %}
+    {# ── Driver group card ─────────────────────────────────────────────────── #}
+    <div class="rounded-xl border border-fleet-border bg-fleet-surface
+                shadow-card overflow-hidden"
+         id="driver-group-{{ group.driver.pk }}">
+
+      {# ── Group header ────────────────────────────────────────────────────── #}
+      <div class="flex items-center justify-between gap-4 px-5 py-4
+                  border-b border-fleet-divider flex-wrap">
+
+        {# Driver identity #}
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-9 h-9 rounded-full bg-fleet-elevated border border-fleet-border
+                      flex items-center justify-center flex-shrink-0">
+            <span class="text-sm font-mono text-fleet-amber font-600">
+              {{ group.driver.display_name|first|upper }}
+            </span>
+          </div>
+          <div class="min-w-0">
+            <p class="font-display font-600 text-fleet-text text-sm leading-tight truncate">
+              {{ group.driver.display_name }}
+            </p>
+            <p class="text-[10px] font-mono text-fleet-muted mt-0.5">
+              {{ group.driver.commission_rate_pct }} commission ·
+              <span id="header-count-{{ group.driver.pk }}">{{ group.job_count }}</span> job(s) selected
+            </p>
+          </div>
+        </div>
+
+        {# Financial summary pills #}
+        <div class="flex items-center gap-3 flex-wrap">
+          <div class="text-center">
+            <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest">
+              Gross
+            </p>
+            <p class="font-mono font-600 text-fleet-text text-sm">
+              £{{ group.total_driver_gross|floatformat:2 }}
+            </p>
+          </div>
+          <div class="w-px h-6 bg-fleet-divider"></div>
+          <div class="text-center">
+            <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest">
+              Commission
+            </p>
+            <p class="font-mono font-600 text-sm" style="color:#3b82f6;">
+              £{{ group.total_commission|floatformat:2 }}
+            </p>
+          </div>
+          <div class="w-px h-6 bg-fleet-divider"></div>
+          <div class="text-center">
+            <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest">
+              Net Payout
+            </p>
+            <p class="font-mono font-700 text-sm text-fleet-amber">
+              £{{ group.total_net_payout|floatformat:2 }}
+            </p>
+          </div>
+        </div>
+
+      </div>
+
+      {# ── Error slot ─────────────────────────────────────────────────────── #}
+      <div id="batch-error-{{ group.driver.pk }}" class="empty:hidden px-5 pt-4">
+      </div>
+      {% comment %}
+      {# ── Batch generation form ────────────────────────────────────────────
+           hx-post          → generate_payout_batch
+           hx-target-error  → error slot for this driver card
+           hx-indicator     → global nav spinner
+           hx-disabled-elt  → disable submit during request
+      #}
+      {% endcomment %}
+      <form
+        hx-post="{% url 'jobs:generate_payout_batch' %}"
+        hx-target-error="#batch-error-{{ group.driver.pk }}"
+        hx-indicator="#htmx-indicator"
+        hx-disabled-elt="find button[type=submit]"
+      >
+        {% csrf_token %}
+        <input type="hidden" name="driver_id" value="{{ group.driver.pk }}" />
+
+        {# ── Job rows ───────────────────────────────────────────────────── #}
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="border-b border-fleet-divider bg-fleet-bg/30">
+                <th class="pl-5 pr-3 py-2.5 text-left w-8">
+                  {# Select all / none toggle #}
+                  <input
+                    type="checkbox"
+                    id="select-all-{{ group.driver.pk }}"
+                    checked
+                    title="Select / deselect all"
+                    class="rounded border-fleet-border bg-fleet-bg
+                           text-fleet-amber focus:ring-fleet-amber/40
+                           cursor-pointer"
+                    onchange="
+                      this.closest('form')
+                        .querySelectorAll('input[name=job_ids]')
+                        .forEach(cb => cb.checked = this.checked);
+                      updateGroupTotals({{ group.driver.pk }});
+                    "
+                  />
+                </th>
+                <th class="px-3 py-2.5 text-left text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest whitespace-nowrap">
+                  Load ID
+                </th>
+                <th class="px-3 py-2.5 text-left text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest">
+                  Company
+                </th>
+                <th class="px-3 py-2.5 text-left text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest whitespace-nowrap">
+                  Claimed
+                </th>
+                <th class="px-3 py-2.5 text-right text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest whitespace-nowrap">
+                  Driver Price
+                </th>
+                <th class="px-3 py-2.5 text-right text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest whitespace-nowrap">
+                  Commission
+                </th>
+                <th class="px-3 py-2.5 pr-5 text-right text-[10px] font-mono
+                           text-fleet-muted uppercase tracking-widest whitespace-nowrap">
+                  Net Payout
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-fleet-divider">
+              {% for job in group.jobs %}
+              <tr class="hover:bg-fleet-elevated transition-colors"
+                  data-driver="{{ group.driver.pk }}"
+                  data-gross="{{ job.driver_price }}"
+                  data-commission="{{ job.commission_revenue }}"
+                  data-net="{{ job.driver_net_payout }}">
+                <td class="pl-5 pr-3 py-3">
+                  <input
+                    type="checkbox"
+                    name="job_ids"
+                    value="{{ job.pk }}"
+                    checked
+                    class="rounded border-fleet-border bg-fleet-bg
+                           text-fleet-amber focus:ring-fleet-amber/40
+                           cursor-pointer"
+                    onchange="updateGroupTotals({{ group.driver.pk }})"
+                  />
+                </td>
+                <td class="px-3 py-3 font-mono text-fleet-amber text-sm whitespace-nowrap">
+                  {{ job.load_id }}
+                </td>
+                <td class="px-3 py-3 text-fleet-text text-sm max-w-[160px] truncate">
+                  {{ job.company_name|default:"—" }}
+                </td>
+                <td class="px-3 py-3 font-mono text-fleet-muted text-xs whitespace-nowrap">
+                  {% localtime on %}{{ job.claimed_at|date:"d M Y" }}{% endlocaltime %}
+                </td>
+                <td class="px-3 py-3 text-right font-mono text-fleet-text text-sm whitespace-nowrap">
+                  £{{ job.driver_price|floatformat:2 }}
+                </td>
+                <td class="px-3 py-3 text-right font-mono text-sm whitespace-nowrap"
+                    style="color:#3b82f6;">
+                  £{{ job.commission_revenue|floatformat:2 }}
+                </td>
+                <td class="px-3 py-3 pr-5 text-right font-mono font-600
+                           text-fleet-amber text-sm whitespace-nowrap">
+                  £{{ job.driver_net_payout|floatformat:2 }}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+
+            {# Live-updating totals footer — driven by JS below #}
+            <tfoot id="totals-{{ group.driver.pk }}">
+              <tr class="border-t-2 border-fleet-border bg-fleet-elevated">
+                <td colspan="4" class="pl-5 pr-3 py-3 text-[10px] font-mono
+                                        text-fleet-muted uppercase tracking-widest">
+                  <span id="totals-count-{{ group.driver.pk }}">
+                    {{ group.job_count }}
+                  </span> job{{ group.job_count|pluralize }} selected
+                </td>
+                <td class="px-3 py-3 text-right font-mono font-600 text-fleet-text text-sm whitespace-nowrap">
+                  £<span id="totals-gross-{{ group.driver.pk }}">
+                    {{ group.total_driver_gross|floatformat:2 }}
+                  </span>
+                </td>
+                <td class="px-3 py-3 text-right font-mono font-600 text-sm whitespace-nowrap"
+                    style="color:#3b82f6;">
+                  £<span id="totals-commission-{{ group.driver.pk }}">
+                    {{ group.total_commission|floatformat:2 }}
+                  </span>
+                </td>
+                <td class="px-3 py-3 pr-5 text-right font-mono font-700
+                           text-fleet-amber text-sm whitespace-nowrap">
+                  £<span id="totals-net-{{ group.driver.pk }}">
+                    {{ group.total_net_payout|floatformat:2 }}
+                  </span>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        {# ── Form footer: Generate Batch ──────────────────────────────────── #}
+        <div class="flex items-center justify-between gap-4 px-5 py-4
+                    border-t border-fleet-divider bg-fleet-bg/40 flex-wrap">
+          <p class="text-[11px] text-fleet-muted font-mono">
+            Generating a batch will transition all selected jobs to
+            <span class="text-fleet-text font-mono">PAID_OUT</span> and create
+            an immutable payout record.
+          </p>
+          <button
+            type="submit"
+            id="submit-btn-{{ group.driver.pk }}"
+            class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg
+                   bg-fleet-amber text-fleet-bg font-display font-600 text-sm
+                   hover:bg-fleet-amberDim active:scale-[0.98]
+                   transition-all duration-150
+                   focus:outline-none focus:ring-2 focus:ring-fleet-amber/50
+                   disabled:opacity-40 disabled:cursor-not-allowed
+                   whitespace-nowrap"
+          >
+            <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg"
+                 viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd"
+                    d="M4 4a2 2 0 00-2 2v4a2 2 0 002 2V6h10a2 2 0 00-2-2H4zm2
+                       6a2 2 0 012-2h8a2 2 0 012 2v4a2 2 0 01-2 2H8a2 2 0
+                       01-2-2v-4zm6 4a2 2 0 100-4 2 2 0 000 4z"
+                    clip-rule="evenodd"/>
+            </svg>
+            Generate Batch
+          </button>
+        </div>
+
+      </form>
+    </div>
+    {% endfor %}
+
+  {% else %}
+    {# ── Empty state ────────────────────────────────────────────────────── #}
+    <div class="flex flex-col items-center justify-center py-24 text-center
+                animate-fade-in">
+      <div class="w-16 h-16 rounded-2xl border border-fleet-border
+                  bg-fleet-surface flex items-center justify-center mb-5">
+        <svg class="w-8 h-8 text-emerald-500" xmlns="http://www.w3.org/2000/svg"
+             fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+          <path stroke-linecap="round" stroke-linejoin="round"
+                d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+        </svg>
+      </div>
+      <p class="font-display font-600 text-fleet-text mb-2">No pending payouts</p>
+      <p class="text-sm text-fleet-muted max-w-xs">
+        All jobs are either awaiting CX payment or have already been batched.
+        Check the Finance dashboard for jobs still in
+        <span class="font-mono text-fleet-text">CX_PAID</span> status.
+      </p>
+    </div>
+  {% endif %}
+
+</div>
+{% comment %}
+{# ── Live totals JS ─────────────────────────────────────────────────────────
+   Updates the tfoot summary row when checkboxes are toggled.
+   Pure vanilla JS — no framework, no HTMX needed for this micro-interaction.
+   All arithmetic is done with integer cents to avoid float precision errors.
+#}
+{% endcomment %}
+<script>
+function updateGroupTotals(driverId) {
+  const rows = document.querySelectorAll(`tr[data-driver="${driverId}"]`);
+  let count = 0, gross = 0, commission = 0, net = 0;
+  const total = rows.length;
+
+  rows.forEach(row => {
+    const cb = row.querySelector('input[type=checkbox]');
+    if (!cb || !cb.checked) {
+      row.classList.remove('bg-fleet-elevated'); // Remove highlight if unchecked
+      return;
+    }
+    
+    row.classList.add('bg-fleet-elevated'); // Highlight selected rows
+    count++;
+    // Parse as cents (× 100) to avoid floating point errors.
+    gross      += Math.round(parseFloat(row.dataset.gross)      * 100);
+    commission += Math.round(parseFloat(row.dataset.commission) * 100);
+    net        += Math.round(parseFloat(row.dataset.net)        * 100);
+  });
+
+  const fmt = (cents) => (cents / 100).toFixed(2);
+  const el = (id) => document.getElementById(id);
+
+  // 1. Update Footer Totals
+  if (el(`totals-count-${driverId}`))      el(`totals-count-${driverId}`).textContent      = count;
+  if (el(`totals-gross-${driverId}`))      el(`totals-gross-${driverId}`).textContent      = fmt(gross);
+  if (el(`totals-commission-${driverId}`)) el(`totals-commission-${driverId}`).textContent = fmt(commission);
+  if (el(`totals-net-${driverId}`))        el(`totals-net-${driverId}`).textContent        = fmt(net);
+
+  // 2. Update Header Count
+  if (el(`header-count-${driverId}`)) {
+    el(`header-count-${driverId}`).textContent = count;
+  }
+
+  // 3. Update 'Select All' Checkbox State
+  const selectAllCb = el(`select-all-${driverId}`);
+  if (selectAllCb) {
+    selectAllCb.checked = (total > 0 && count === total);
+    selectAllCb.indeterminate = (count > 0 && count < total);
+  }
+
+  // 4. Update 'Generate Batch' Button State
+  const submitBtn = el(`submit-btn-${driverId}`);
+  if (submitBtn) {
+    submitBtn.disabled = (count === 0);
+  }
+}
+</script>

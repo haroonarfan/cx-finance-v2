@@ -1,0 +1,65 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _payroll_tab_bar.html  —  Shared tab navigation bar
+   ─────────────────────────────────────────────────────────────────────────
+   Included at the top of both _payroll_pending.html and _payroll_history.html.
+   Renders both tabs with the correct active state based on `active_tab`.
+
+   Each tab button uses hx-get to fetch its respective partial into
+   #tab-content (the outer div in payroll_dashboard.html). Both the tab bar
+   AND the content are inside #tab-content, so the active state re-renders
+   cleanly on every tab switch.
+
+   hx-push-url="true" keeps the browser URL in sync for bookmarkability.
+
+   Context:
+     active_tab — 'pending' | 'history'
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+
+<div class="flex items-center gap-1 mb-6 border-b border-fleet-divider pb-0">
+
+  {# Pending Payouts tab #}
+  <button
+    hx-get="{% url 'jobs:payroll_pending' %}"
+    hx-target="#tab-content"
+    hx-swap="innerHTML"
+    hx-push-url="true"
+    hx-indicator="#htmx-indicator"
+    class="relative px-4 py-3 text-sm font-display font-600
+           transition-colors duration-150 focus:outline-none
+           {% if active_tab == 'pending' %}
+             text-fleet-amber
+           {% else %}
+             text-fleet-muted hover:text-fleet-text
+           {% endif %}"
+  >
+    Pending Payouts
+    {# Active underline #}
+    {% if active_tab == 'pending' %}
+    <span class="absolute bottom-0 left-0 right-0 h-0.5 bg-fleet-amber rounded-t-sm"></span>
+    {% endif %}
+  </button>
+
+  {# Payout History tab #}
+  <button
+    hx-get="{% url 'jobs:payroll_history' %}"
+    hx-target="#tab-content"
+    hx-swap="innerHTML"
+    hx-push-url="true"
+    hx-indicator="#htmx-indicator"
+    class="relative px-4 py-3 text-sm font-display font-600
+           transition-colors duration-150 focus:outline-none
+           {% if active_tab == 'history' %}
+             text-fleet-amber
+           {% else %}
+             text-fleet-muted hover:text-fleet-text
+           {% endif %}"
+  >
+    Payout History
+    {% if active_tab == 'history' %}
+    <span class="absolute bottom-0 left-0 right-0 h-0.5 bg-fleet-amber rounded-t-sm"></span>
+    {% endif %}
+  </button>
+
+</div>

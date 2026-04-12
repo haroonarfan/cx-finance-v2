@@ -1,5 +1,10 @@
 """
 urls.py — jobs app
+==================
+Auth routes sit inside the app namespace (jobs:login, jobs:logout) rather
+than Django's default auth URLs. This keeps routing self-contained and lets
+us override the template and redirect logic without touching settings.py
+beyond LOGIN_URL = '/login/' and LOGOUT_REDIRECT_URL = '/login/'.
 """
 from django.urls import path
 from . import views
@@ -28,6 +33,18 @@ urlpatterns = [
     # POST — validates new_driver_price, updates the job, approves; returns empty 200
     path('ops/correct/<int:job_id>/',         views.correct_and_approve_job, name='correct_and_approve_job'),
 
+    # ── Payroll Dashboard ─────────────────────────────────────────────────────
+    # Full page — renders pending tab by default.
+    path('payroll/',                          views.payroll_dashboard,       name='payroll_dashboard'),
+    # Tab partials — fetched by HTMX when switching tabs.
+    path('payroll/pending/',                  views.payroll_pending,         name='payroll_pending'),
+    path('payroll/history/',                  views.payroll_history,         name='payroll_history'),
+    # Actions
+    path('payroll/generate/',                 views.generate_payout_batch,   name='generate_payout_batch'),
+    path('payroll/batch/<int:batch_id>/',     views.batch_detail_panel,      name='batch_detail_panel'),
+    # Mark a batch as paid out
+    path('payroll/batch/<int:batch_id>/pay/', views.mark_batch_paid,         name='mark_batch_paid'),
+
     # ── Finance Dashboard ────────────────────────────────────────────────────
     # GET  — full dashboard; accepts optional ?driver=<pk> query param
     path('finance/',                      views.finance_dashboard,          name='finance_dashboard'),
@@ -51,9 +68,4 @@ urlpatterns = [
     path('finance/job/<int:job_id>/revert/', views.revert_job_status,       name='revert_job_status'),
     # POST — soft-deletes the job; returns HX-Refresh: true
     path('finance/job/<int:job_id>/delete/', views.finance_soft_delete,     name='finance_soft_delete'),
-
-    # ── Accounts & Reporting ────────────────────────────────────────────────
-    # Single URL handles both full page load and HTMX partial refresh.
-    # The view inspects the HX-Request header to decide which template to render.
-    path('accounts/',                        views.accounts_dashboard,        name='accounts_dashboard'),
 ]

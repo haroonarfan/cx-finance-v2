@@ -142,29 +142,20 @@
             Dashboard
           </a>
           {% if request.user.is_staff %}
-          <a href="{% url 'admin:index' %}"
-             class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
-                    hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
-            Admin
-          </a>
-          {% endif %}
-          {% if request.user.is_staff %}
-            <a href="{% url 'jobs:finance_dashboard' %}"
-               class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
-                      hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
-              Finance
-            </a>
-          {% endif %}
-          {% if request.user.is_staff %}
             <a href="{% url 'jobs:manager_queue' %}"
-               class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
                       hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
               Manager Queue
             </a>
-            <a href="{% url 'jobs:accounts_dashboard' %}"
-               class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+            <a href="{% url 'jobs:finance_dashboard' %}"
+                class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
                       hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
-              Accounts
+              Finance
+            </a>
+            <a href="{% url 'jobs:payroll_dashboard' %}"
+                class="px-3 py-1.5 rounded-md text-sm font-medium text-fleet-muted
+                      hover:text-fleet-text hover:bg-fleet-elevated transition-colors">
+              Payroll
             </a>
           {% endif %}
         </div>

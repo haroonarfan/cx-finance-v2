@@ -1,0 +1,167 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _batch_history_row.html  —  Single batch row for the history table
+   ─────────────────────────────────────────────────────────────────────────
+   Used in two contexts:
+     1. Initial table render — looped inside _payroll_history.html
+     2. mark_batch_paid response — HTMX swaps this back in after marking paid,
+        so the status pill updates without a full tab reload.
+
+   Each row has a sibling <tr id="detail-{pk}"> that starts empty.
+   The expand button fires hx-get?open=1 to fill it, and again (without open=1)
+   to collapse. The JS in _payroll_history.html manages the toggle state.
+
+   Context:
+     batch        — PayoutBatch instance
+     batch_status — PayoutBatchStatus enum
+     detail_open  — bool (False by default; True if coming back from a swap)
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+
+{% load tz %}
+
+{# The row itself has an ID so mark_batch_paid can target the pair atomically #}
+<tbody id="batch-row-group-{{ batch.pk }}"
+       class="transition-all duration-300 [&.htmx-swapping]:opacity-0">
+
+  {# ── Main data row ────────────────────────────────────────────────────── #}
+  <tr class="hover:bg-fleet-elevated transition-colors border-b border-fleet-divider">
+
+    {# Expand toggle #}
+    <td class="pl-5 pr-3 py-4">
+      <button
+        id="expand-btn-{{ batch.pk }}"
+        hx-get="{% url 'jobs:batch_detail_panel' batch.pk %}?open=1"
+        hx-target="#detail-{{ batch.pk }}"
+        hx-swap="innerHTML"
+        hx-indicator="#htmx-indicator"
+        aria-expanded="false"
+        title="Expand batch detail"
+        class="flex items-center justify-center w-6 h-6 rounded
+               text-fleet-muted hover:text-fleet-amber
+               hover:bg-fleet-elevated transition-all"
+      >
+        <svg class="expand-chevron w-3.5 h-3.5 transition-transform duration-200"
+             xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M5.22 8.22a.75.75 0 011.06 0L10 11.94l3.72-3.72a.75.75
+                   0 111.06 1.06l-4.25 4.25a.75.75 0 01-1.06 0L5.22 9.28a.75.75
+                   0 010-1.06z"
+                clip-rule="evenodd"/>
+        </svg>
+      </button>
+    </td>
+
+    {# Batch ID #}
+    <td class="px-3 py-4 font-mono text-fleet-amber text-sm whitespace-nowrap font-600">
+      #{{ batch.pk }}
+    </td>
+
+    {# Date #}
+    <td class="px-3 py-4 font-mono text-fleet-muted text-xs whitespace-nowrap">
+      {% localtime on %}{{ batch.created_at|date:"d M Y, H:i" }}{% endlocaltime %}
+    </td>
+
+    {# Driver #}
+    <td class="px-3 py-4">
+      <div class="flex items-center gap-2">
+        <div class="w-6 h-6 rounded-full bg-fleet-elevated border border-fleet-border
+                    flex items-center justify-center flex-shrink-0">
+          <span class="text-[9px] font-mono text-fleet-amber font-600">
+            {{ batch.driver.display_name|first|upper }}
+          </span>
+        </div>
+        <span class="text-fleet-text text-sm font-medium truncate max-w-[140px]">
+          {{ batch.driver.display_name }}
+        </span>
+      </div>
+    </td>
+
+    {# Job count #}
+    <td class="px-3 py-4 text-right font-mono text-fleet-muted text-sm">
+      {{ batch.job_count }}
+    </td>
+
+    {# Net Payout — the number that moves money #}
+    <td class="px-3 py-4 text-right font-mono font-700 text-fleet-amber text-sm whitespace-nowrap">
+      £{{ batch.total_net_payout|floatformat:2 }}
+    </td>
+
+    {# Company Profit #}
+    <td class="px-3 py-4 text-right font-mono font-600 text-sm whitespace-nowrap"
+        style="color:#10b981;">
+      £{{ batch.total_company_profit|floatformat:2 }}
+    </td>
+
+    {# Status pill + Mark Paid action #}
+    <td class="px-3 py-4 pr-5 text-right whitespace-nowrap">
+      <div class="flex items-center justify-end gap-2">
+
+        {% if batch.status == batch_status.PENDING %}
+          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px]
+                       font-600 font-mono text-white" style="background:#f59e0b;">
+            Pending
+          </span>
+          {% comment %}
+          {#
+            Mark Paid button:
+            hx-post      → mark_batch_paid
+            hx-target    → #batch-row-group-{pk} (the whole row group tbody)
+            hx-swap      → outerHTML swap:300ms (fade + replace with updated row)
+            hx-confirm   → safety gate before irreversible action
+          #}
+          {% endcomment %}
+          <button
+            hx-post="{% url 'jobs:mark_batch_paid' batch.pk %}"
+            hx-target="#batch-row-group-{{ batch.pk }}"
+            hx-swap="outerHTML swap:300ms"
+            hx-confirm="Confirm payment sent to {{ batch.driver.display_name }} (£{{ batch.total_net_payout|floatformat:2 }})?"
+            hx-indicator="#htmx-indicator"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px]
+                   font-mono text-emerald-400 border border-emerald-500/30
+                   bg-emerald-500/10 hover:bg-emerald-500/20
+                   transition-colors focus:outline-none focus:ring-1
+                   focus:ring-emerald-500/30"
+          >
+            <svg class="w-2.5 h-2.5" xmlns="http://www.w3.org/2000/svg"
+                 viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd"
+                    d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0
+                       01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893
+                       7.48-9.817a.75.75 0 011.05-.143z"
+                    clip-rule="evenodd"/>
+            </svg>
+            Mark Paid
+          </button>
+
+        {% else %}
+          <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px]
+                       font-600 font-mono text-white" style="background:#059669;">
+            Paid Out
+          </span>
+          {% if batch.paid_at %}
+          <span class="text-[10px] font-mono text-fleet-muted">
+            {% localtime on %}{{ batch.paid_at|date:"d M Y" }}{% endlocaltime %}
+          </span>
+          {% endif %}
+        {% endif %}
+
+      </div>
+    </td>
+
+  </tr>
+
+  {# ── Inline detail row — HTMX expand target ─────────────────────────── #}
+  <tr class="bg-fleet-bg/60">
+    <td id="detail-{{ batch.pk }}" colspan="8" class="px-0 py-0">
+      {# Empty initially; filled by batch_detail_panel view on expand click #}
+      {% if detail_open %}
+      {% comment %}
+        {# detail_open=True means we're re-rendering after mark_batch_paid —
+           keep it collapsed for simplicity. #}
+      {% endcomment %}
+      {% endif %}
+    </td>
+  </tr>
+
+</tbody>

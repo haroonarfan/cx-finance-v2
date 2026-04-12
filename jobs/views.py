@@ -26,22 +26,20 @@ HTMX contract for manager actions:
 """
 
 import logging
-from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
  
-from django.contrib.auth import authenticate, login, logout
-from django.contrib.auth.decorators import login_required, user_passes_test
+from django.contrib.auth import login, logout
+from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Sum, Value
-from django.db.models.functions import Greatest
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render, redirect
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
+from django.urls import reverse
  
-from .models import Driver, EventType, Job, JobEvent, JobStatus
+from .models import Driver, EventType, Job, JobEvent, JobStatus, PayoutBatch, PayoutBatchStatus
  
 logger = logging.getLogger(__name__)
 
@@ -1013,6 +1011,9 @@ def bulk_mark_paid_out(request: HttpRequest) -> HttpResponse:
     Each job gets a JobEvent(DRIVER_PAID) via transition_to().
     No HX-Trigger fired — PAID_OUT is terminal; no downstream section exists.
     """
+    return HttpResponseBadRequest(
+        "Payouts must be processed through the Payroll Dashboard."
+    )
     return _do_bulk_transition(
         request,
         from_section_id='ready',
@@ -1173,23 +1174,6 @@ def finance_soft_delete(request: HttpRequest, job_id: int) -> HttpResponse:
     response = HttpResponse(status=200)
     response['HX-Refresh'] = 'true'
     return response
-
-
-
-# =============================================================================
-# ACCOUNTS & REPORTING DASHBOARD
-# =============================================================================
- 
-# The guaranteed platform cut taken from every driver's gross price.
-# Stored as a module-level constant so it's trivial to find and update.
-# Future: move to a Django Setting or a DB-backed config model.
-PLATFORM_COMMISSION_RATE = Decimal('0.10')
- 
-# Only jobs that have completed the full pipeline are included in reporting.
-# PAID_OUT = the money has left our account to the driver. This is the
-# authoritative state for payroll and profit calculations.
-REPORTABLE_STATUSES = [JobStatus.PAID_OUT]
- 
  
 # ── Date range helpers ────────────────────────────────────────────────────────
  
@@ -1209,324 +1193,6 @@ def _date_range_this_year() -> tuple[date, date]:
     today = timezone.localdate()
     return today.replace(month=1, day=1), today
 
-
-def _date_range_month_offset(offset: int) -> tuple[date, date]:
-    """Returns the (start_date, end_date) for a month N months in the past."""
-    from calendar import monthrange
-    target_date = timezone.localdate().replace(day=1)
-    
-    # Safely walk backwards month by month (handles year boundaries perfectly)
-    for _ in range(offset):
-        target_date = (target_date - timedelta(days=1)).replace(day=1)
-        
-    last_day = monthrange(target_date.year, target_date.month)[1]
-    return target_date, target_date.replace(day=last_day)
- 
- 
-def _parse_filter_params(request: HttpRequest) -> dict:
-    """
-    Parses GET parameters into a clean filter context dict.
- 
-    Returns a dict with keys:
-        date_preset   — str: 'this_month' | 'last_month' | 'this_year' | 'custom'
-        date_from     — date object (start of range, inclusive)
-        date_to       — date object (end of range, inclusive)
-        driver_id     — int | None (None = all drivers)
-        driver        — Driver instance | None
-        all_drivers   — list of active Driver instances for the dropdown
-    """
-    preset = request.GET.get('date_preset', 'this_month')
-    driver_id_raw = request.GET.get('driver_id', '')
- 
-    # ── Resolve date range ───────────────────────────────────────────────
-    if preset == 'last_month':
-        date_from, date_to = _date_range_last_month()
-    elif preset == 'month_minus_2':
-        date_from, date_to = _date_range_month_offset(2)
-    elif preset == 'month_minus_3':
-        date_from, date_to = _date_range_month_offset(3)
-    elif preset == 'this_year':
-        date_from, date_to = _date_range_this_year()
-    elif preset == 'custom':
-        try:
-            date_from = date.fromisoformat(request.GET.get('date_from', ''))
-            date_to   = date.fromisoformat(request.GET.get('date_to', ''))
-        except ValueError:
-            # Fall back to this month if custom dates are malformed.
-            date_from, date_to = _date_range_this_month()
-            preset = 'this_month'
-    else:
-        # Default: this_month
-        preset = 'this_month'
-        date_from, date_to = _date_range_this_month()
- 
-    # ── Resolve driver filter ────────────────────────────────────────────
-    selected_driver = None
-    driver_id = None
-    if driver_id_raw.isdigit():
-        driver_id = int(driver_id_raw)
-        selected_driver = Driver.objects.filter(pk=driver_id).first()
- 
-    all_drivers = Driver.objects.filter(is_active=True).order_by('display_name')
- 
-    return {
-        'date_preset':     preset,
-        'date_from':       date_from,
-        'date_to':         date_to,
-        'driver_id':       driver_id,
-        'driver':          selected_driver,
-        'all_drivers':     all_drivers,
-    }
- 
- 
-def _build_metrics(jobs_qs) -> dict:
-    """
-    Runs all financial aggregations against a pre-filtered Job queryset.
- 
-    Profit model: Commission + Variance
-    ─────────────────────────────────────────────────────────────────────
-    Revenue (Total In)   = Σ cx_price
-    Driver Gross         = Σ driver_price
-    Commission Revenue   = Driver Gross × PLATFORM_COMMISSION_RATE
-    Variance Bonus       = Σ max(0, cx_price − driver_price)   [per job]
-    Total Gross Profit   = Commission Revenue + Variance Bonus
-    Driver Net Payout    = Driver Gross − Commission Revenue
- 
-    Integrity check: Driver Net Payout + Total Gross Profit == Revenue
-    (holds exactly when all jobs are at or under CX rate; over-rate jobs
-    produce a revenue shortfall that reduces — but does not eliminate —
-    commission income)
- 
-    Uses Greatest(F('cx_price') - F('driver_price'), Value(Decimal('0')))
-    at the ORM level so the floor-at-zero is applied per job before
-    summation, not after. This is the critical difference from
-    Sum(F('cx_price') - F('driver_price')).
-    """
-    ZERO = Value(Decimal('0.00'), output_field=DecimalField())
- 
-    agg = jobs_qs.aggregate(
-        total_jobs=Count('id'),
-        total_cx_price=Sum('cx_price'),
-        total_driver_price=Sum('driver_price'),
-        total_variance_bonus=Sum(
-            Greatest(
-                ExpressionWrapper(
-                    F('cx_price') - F('driver_price'),
-                    output_field=DecimalField(),
-                ),
-                ZERO,
-            )
-        ),
-    )
- 
-    total_jobs         = agg['total_jobs'] or 0
-    total_cx_price     = agg['total_cx_price']     or Decimal('0.00')
-    total_driver_price = agg['total_driver_price'] or Decimal('0.00')
-    variance_bonus     = agg['total_variance_bonus'] or Decimal('0.00')
- 
-    commission_revenue = (total_driver_price * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
-    total_gross_profit = (commission_revenue + variance_bonus).quantize(Decimal('0.01'))
-    driver_net_payout  = (total_driver_price - commission_revenue).quantize(Decimal('0.01'))
- 
-    # Margin % — guard against zero revenue
-    margin_pct = (
-        (total_gross_profit / total_cx_price * 100).quantize(Decimal('0.1'))
-        if total_cx_price else Decimal('0.0')
-    )
- 
-    # Stacked bar widths (percentages of total_cx_price) for the visual breakdown.
-    # Three segments: driver net payout | commission | variance bonus
-    if total_cx_price:
-        bar_payout_pct     = int((driver_net_payout  / total_cx_price) * 100)
-        bar_commission_pct = int((commission_revenue / total_cx_price) * 100)
-        # Variance gets the remainder to avoid rounding gaps.
-        bar_variance_pct   = 100 - bar_payout_pct - bar_commission_pct
-    else:
-        bar_payout_pct = bar_commission_pct = bar_variance_pct = 0
- 
-    return {
-        'total_jobs':          total_jobs,
-        'total_cx_price':      total_cx_price,
-        'total_driver_price':  total_driver_price,
-        'commission_revenue':  commission_revenue,
-        'variance_bonus':      variance_bonus,
-        'total_gross_profit':  total_gross_profit,
-        'driver_net_payout':   driver_net_payout,
-        'margin_pct':          margin_pct,
-        'commission_rate_pct': int(PLATFORM_COMMISSION_RATE * 100),
-        # Stacked bar
-        'bar_payout_pct':      max(bar_payout_pct, 0),
-        'bar_commission_pct':  max(bar_commission_pct, 0),
-        'bar_variance_pct':    max(bar_variance_pct, 0),
-    }
- 
- 
-def _build_ledger(jobs_qs, driver_id) -> dict:
-    """
-    Builds the ledger data structure appropriate for the selected filter.
- 
-    All Drivers selected → aggregate by driver (payroll summary view).
-    Single Driver selected → individual job list (detailed audit view).
- 
-    Returns dict with keys:
-        ledger_mode   — 'by_driver' | 'by_job'
-        ledger_rows   — list of dicts, structure varies by mode (see below)
- 
-    by_driver row keys:
-        driver_name, job_count,
-        driver_gross, commission, net_payout, variance_bonus, profit_generated
- 
-    by_job row keys:
-        load_id, company_name, claimed_at,
-        cx_price, driver_price, commission, variance_bonus,
-        net_payout, profit
-    """
-    ZERO = Value(Decimal('0.00'), output_field=DecimalField())
- 
-    if driver_id is None:
-        # ── Grouped by driver ────────────────────────────────────────────
-        raw_rows = (
-            jobs_qs
-            .values('claimed_by__pk', 'claimed_by__display_name')
-            .annotate(
-                job_count=Count('id'),
-                driver_gross=Sum('driver_price'),
-                cx_total=Sum('cx_price'),
-                variance_bonus=Sum(
-                    Greatest(
-                        ExpressionWrapper(
-                            F('cx_price') - F('driver_price'),
-                            output_field=DecimalField(),
-                        ),
-                        ZERO,
-                    )
-                ),
-            )
-            .order_by('claimed_by__display_name')
-        )
- 
-        ledger_rows = []
-        for row in raw_rows:
-            dg         = row['driver_gross'] or Decimal('0.00')
-            vb         = row['variance_bonus'] or Decimal('0.00')
-            commission = (dg * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
-            net_payout = (dg - commission).quantize(Decimal('0.01'))
-            profit     = (commission + vb).quantize(Decimal('0.01'))
-            ledger_rows.append({
-                'driver_name':    row['claimed_by__display_name'],
-                'driver_id':      row['claimed_by__pk'],
-                'job_count':      row['job_count'],
-                'driver_gross':   dg,
-                'commission':     commission,
-                'net_payout':     net_payout,
-                'variance_bonus': vb.quantize(Decimal('0.01')),
-                'profit_generated': profit,
-            })
- 
-        return {'ledger_mode': 'by_driver', 'ledger_rows': ledger_rows}
- 
-    else:
-        # ── Individual job list for one driver ───────────────────────────
-        raw_jobs = (
-            jobs_qs
-            .select_related('claimed_by')
-            .order_by('-claimed_at')
-        )
- 
-        ledger_rows = []
-        for job in raw_jobs:
-            commission   = (job.driver_price * PLATFORM_COMMISSION_RATE).quantize(Decimal('0.01'))
-            variance_job = max(Decimal('0.00'), job.cx_price - job.driver_price).quantize(Decimal('0.01'))
-            net_payout   = (job.driver_price - commission).quantize(Decimal('0.01'))
-            profit       = (commission + variance_job).quantize(Decimal('0.01'))
-            ledger_rows.append({
-                'load_id':        job.load_id,
-                'company_name':   job.company_name or '—',
-                'claimed_at':     job.claimed_at,
-                'cx_price':       job.cx_price,
-                'driver_price':   job.driver_price,
-                'commission':     commission,
-                'variance_bonus': variance_job,
-                'net_payout':     net_payout,
-                'profit':         profit,
-            })
- 
-        return {'ledger_mode': 'by_job', 'ledger_rows': ledger_rows}
- 
- 
-# ── Views ─────────────────────────────────────────────────────────────────────
- 
-@manager_required
-def accounts_dashboard(request: HttpRequest) -> HttpResponse:
-    """
-    Accounts & Reporting Dashboard.
- 
-    Single URL handles both full page loads and HTMX partial refreshes.
-    When HTMX sends a filter change, it includes the HX-Request header.
-    We inspect that header to decide whether to render the full page shell
-    or just the _accounts_data.html partial — keeping the URL stable and
-    browser history clean without a separate /accounts/data/ endpoint.
- 
-    Filter params (all via GET — bookmarkable and shareable):
-        date_preset   — 'this_month' | 'last_month' | 'this_year' | 'custom'
-        date_from     — ISO date string (custom only)
-        date_to       — ISO date string (custom only)
-        driver_id     — int PK of a Driver, or absent for all drivers
- 
-    Context passed to both templates (full page wraps partial context):
-        filters       — the parsed filter params dict
-        metrics       — the financial aggregation dict
-        ledger        — the ledger dict (mode + rows)
-    """
-    filters = _parse_filter_params(request)
- 
-    # Base queryset: only completed (PAID_OUT) jobs in the date range.
-    # claimed_at__date range is inclusive on both ends.
-    jobs_qs = (
-        Job.objects
-        .filter(
-            status__in=REPORTABLE_STATUSES,
-            claimed_at__date__gte=filters['date_from'],
-            claimed_at__date__lte=filters['date_to'],
-        )
-    )
-    if filters['driver_id']:
-        jobs_qs = jobs_qs.filter(claimed_by_id=filters['driver_id'])
- 
-    metrics = _build_metrics(jobs_qs)
-    ledger  = _build_ledger(jobs_qs, filters['driver_id'])
-
-    # Dynamic month labels for the quick-select buttons
-    today = timezone.localdate()
-    m2_date = _date_range_month_offset(2)[0]  # Get the first day of the month 2 months ago
-    m3_date = _date_range_month_offset(3)[0]  # Get the first day of the month 3 months ago
- 
-    # Date preset choices — passed to the template for the filter bar buttons.
-    # Defined here (not in the template) so the label copy is a single source of truth.
-    presets = [
-        ('this_month', 'This Month'),
-        ('last_month', 'Last Month'),
-        ('month_minus_2', m2_date.strftime('%b')),  # e.g. 'Feb'
-        ('month_minus_3', m3_date.strftime('%b')),  # e.g. 'Jan'
-        ('this_year',  'This Year'),
-        ('custom',     'Custom Range'),
-    ]
- 
-    context = {
-        'filters': filters,
-        'metrics': metrics,
-        'presets': presets,
-        **ledger,           # ledger_mode, ledger_rows
-    }
- 
-    # HX-Request header is set by HTMX on every request it initiates.
-    # Returning the partial avoids re-rendering the full page shell on
-    # every filter change — nav, fonts, and scripts are already in the DOM.
-    if request.headers.get('HX-Request'):
-        return render(request, 'jobs/_accounts_data.html', context)
- 
-    return render(request, 'jobs/accounts_dashboard.html', context)
- 
 
  # =============================================================================
 # AUTHENTICATION VIEWS
@@ -1640,3 +1306,352 @@ def logout_view(request: HttpRequest) -> HttpResponse:
     logger.info("User %s logged out.", username)
     return redirect('jobs:login')
  
+
+# =============================================================================
+# PAYROLL DASHBOARD
+# =============================================================================
+#
+# View architecture:
+#
+#   payroll_dashboard       GET  Full page shell. Renders pending tab by default.
+#   payroll_pending         GET  Tab partial: READY_TO_PAY jobs grouped by driver.
+#   payroll_history         GET  Tab partial: PayoutBatch records with filters.
+#   generate_payout_batch   POST Create batch; HX-Refresh on success.
+#   batch_detail_panel      GET  Inline detail partial for a single batch.
+#   mark_batch_paid         POST Mark batch status=PAID_OUT; partial card update.
+#
+# Tab HTMX contract:
+#   Tab buttons use hx-get to load their respective partial into #tab-content.
+#   hx-push-url="true" keeps the URL in sync so the active tab is bookmarkable.
+#   The active tab state (amber underline) is managed by CSS on the server-rendered
+#   response — the partial includes the tab bar so the active state re-renders.
+#
+# =============================================================================
+
+def _build_pending_groups(jobs_qs) -> list[dict]:
+    """
+    Groups a queryset of READY_TO_PAY jobs by driver.
+
+    Computes per-driver financial totals using each driver's individual
+    commission_rate — this is why we can't use a simple ORM GROUP BY with
+    a global rate. The grouping is done in Python after a single DB fetch.
+
+    Returns a list of dicts (one per driver) ordered by driver display_name:
+        driver            — Driver instance
+        jobs              — list of Job instances
+        job_count         — int
+        total_driver_gross — Decimal
+        total_commission  — Decimal
+        total_net_payout  — Decimal (= total_driver_gross - total_commission)
+        total_variance    — Decimal (informational; not in net_payout)
+    """
+    TWO = Decimal('0.01')
+    groups: dict[int, dict] = {}
+
+    for job in jobs_qs:
+        pk = job.claimed_by_id
+        if pk not in groups:
+            groups[pk] = {
+                'driver':             job.claimed_by,
+                'jobs':               [],
+                'job_count':          0,
+                'total_driver_gross': Decimal('0'),
+                'total_commission':   Decimal('0'),
+                'total_net_payout':   Decimal('0'),
+                'total_variance':     Decimal('0'),
+            }
+        g = groups[pk]
+        g['jobs'].append(job)
+        g['job_count']          += 1
+        g['total_driver_gross'] += job.driver_price
+        g['total_commission']   += job.commission_revenue   # uses driver.commission_rate
+        g['total_net_payout']   += job.driver_net_payout
+        g['total_variance']     += job.variance_bonus
+
+    # Quantize totals to 2dp.
+    for g in groups.values():
+        for key in ('total_driver_gross', 'total_commission',
+                    'total_net_payout', 'total_variance'):
+            g[key] = g[key].quantize(Decimal('0.01'))
+
+    return sorted(groups.values(), key=lambda g: g['driver'].display_name)
+
+
+def _parse_history_filters(request: HttpRequest) -> dict:
+    """
+    Parses GET params for the history tab filter bar.
+    Mirrors _parse_filter_params() but targets PayoutBatch.created_at.
+    """
+    preset       = request.GET.get('date_preset', 'this_month')
+    driver_id_raw = request.GET.get('driver_id', '')
+
+    if preset == 'last_month':
+        date_from, date_to = _date_range_last_month()
+    elif preset == 'this_year':
+        date_from, date_to = _date_range_this_year()
+    elif preset == 'custom':
+        try:
+            date_from = date.fromisoformat(request.GET.get('date_from', ''))
+            date_to   = date.fromisoformat(request.GET.get('date_to', ''))
+        except ValueError:
+            date_from, date_to = _date_range_this_month()
+            preset = 'this_month'
+    else:
+        preset = 'this_month'
+        date_from, date_to = _date_range_this_month()
+
+    selected_driver = None
+    driver_id       = None
+    if driver_id_raw.isdigit():
+        driver_id       = int(driver_id_raw)
+        selected_driver = Driver.objects.filter(pk=driver_id).first()
+
+    return {
+        'date_preset': preset,
+        'date_from':   date_from,
+        'date_to':     date_to,
+        'driver_id':   driver_id,
+        'driver':      selected_driver,
+        'all_drivers': Driver.objects.filter(is_active=True).order_by('display_name'),
+        'presets': [
+            ('this_month', 'This Month'),
+            ('last_month', 'Last Month'),
+            ('this_year',  'This Year'),
+            ('custom',     'Custom Range'),
+        ],
+    }
+
+
+# ── Views ─────────────────────────────────────────────────────────────────────
+
+@manager_required
+@require_GET
+def payroll_dashboard(request: HttpRequest) -> HttpResponse:
+    """
+    Full page shell for the Payroll Dashboard.
+    Renders the pending tab content inline on first load so the page is
+    immediately useful without a second HTMX request.
+    """
+    pending_jobs = (
+        Job.objects
+        .filter(status=JobStatus.READY_TO_PAY)
+        .select_related('claimed_by')
+        .order_by('claimed_by__display_name', '-claimed_at')
+    )
+    driver_groups  = _build_pending_groups(pending_jobs)
+    pending_count  = sum(g['job_count'] for g in driver_groups)
+
+    context = {
+        'active_tab':    'pending',
+        'driver_groups': driver_groups,
+        'pending_count': pending_count,
+    }
+    return render(request, 'jobs/payroll_dashboard.html', context)
+
+
+@manager_required
+@require_GET
+def payroll_pending(request: HttpRequest) -> HttpResponse:
+    if not request.headers.get('HX-Request'):
+        return redirect('jobs:payroll_dashboard')
+    """
+    HTMX tab partial — Pending Payouts.
+    Returned when the user switches to the Pending tab.
+    """
+    pending_jobs = (
+        Job.objects
+        .filter(status=JobStatus.READY_TO_PAY)
+        .select_related('claimed_by')
+        .order_by('claimed_by__display_name', '-claimed_at')
+    )
+    driver_groups = _build_pending_groups(pending_jobs)
+    pending_count = sum(g['job_count'] for g in driver_groups)
+
+    return render(request, 'jobs/_payroll_pending.html', {
+        'active_tab':    'pending',
+        'driver_groups': driver_groups,
+        'pending_count': pending_count,
+    })
+
+
+@manager_required
+@require_GET
+def payroll_history(request: HttpRequest) -> HttpResponse:
+    if not request.headers.get('HX-Request'):
+        return redirect('jobs:payroll_dashboard')
+    """
+    HTMX tab partial — Payout History.
+    Supports the same filter bar pattern as the accounts dashboard.
+    """
+    filters = _parse_history_filters(request)
+
+    batches_qs = (
+        PayoutBatch.objects
+        .select_related('driver', 'created_by')
+        .filter(
+            created_at__date__gte=filters['date_from'],
+            created_at__date__lte=filters['date_to'],
+        )
+        .order_by('-created_at')
+    )
+    if filters['driver_id']:
+        batches_qs = batches_qs.filter(driver_id=filters['driver_id'])
+
+    # Summary KPIs for the filtered period.
+    from django.db.models import Sum, Count
+    summary = batches_qs.aggregate(
+        batch_count     = Count('id'),
+        total_payout    = Sum('total_net_payout'),
+        total_profit    = Sum('total_company_profit'),
+        total_vat_kept  = Sum('total_vat_retained'),
+    )
+
+    return render(request, 'jobs/_payroll_history.html', {
+        'active_tab': 'history',
+        'filters':    filters,
+        'batches':    batches_qs,
+        'summary':    summary,
+        'batch_status': PayoutBatchStatus,
+    })
+
+
+@manager_required
+@require_POST
+def generate_payout_batch(request: HttpRequest) -> HttpResponse:
+    """
+    Creates a PayoutBatch for a driver from selected READY_TO_PAY jobs.
+
+    POST body:
+        driver_id  — int PK of the Driver
+        job_ids    — list of int PKs (sent as repeated form fields: job_ids=1&job_ids=2)
+
+    On success: HX-Refresh causes the browser to reload the full page,
+    ensuring both the pending tab (jobs removed) and history tab (new batch)
+    reflect the change.
+
+    On failure: returns a 400 with an inline error partial rendered into
+    #batch-error-{driver_id} so the specific driver card shows the error.
+    """
+    driver_id_raw = request.POST.get('driver_id', '')
+    job_id_strs   = request.POST.getlist('job_ids')
+
+    # ── Validate inputs ──────────────────────────────────────────────────
+    if not driver_id_raw.isdigit():
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': ['Invalid driver ID.']}, status=400)
+
+    driver = Driver.objects.filter(pk=int(driver_id_raw), is_active=True).first()
+    if not driver:
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': ['Driver not found or inactive.']}, status=400)
+
+    if not job_id_strs:
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': ['No jobs selected. Please tick at least one job.']},
+                      status=400)
+
+    try:
+        job_ids = [int(j) for j in job_id_strs if j.isdigit()]
+    except ValueError:
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': ['Invalid job selection.']}, status=400)
+
+    if not job_ids:
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': ['No valid jobs selected.']}, status=400)
+
+    # ── Create the batch (atomic) ────────────────────────────────────────
+    try:
+        batch = PayoutBatch.create_for_driver(
+            driver     = driver,
+            job_ids    = job_ids,
+            created_by = request.user,
+        )
+    except Exception as exc:
+        logger.error(
+            "generate_payout_batch: failed for driver %s: %s",
+            driver.display_name, exc,
+        )
+        return render(request, 'jobs/_form_error.html',
+                      {'errors': [str(exc)]}, status=400)
+
+    logger.info(
+        "Payout Batch #%s created for %s (%d jobs, £%s net) by %s.",
+        batch.pk, driver.display_name, len(job_ids),
+        batch.total_net_payout, request.user.username,
+    )
+
+    # Explicit redirect — forces the browser back to the full dashboard shell
+    response = HttpResponse(status=200)
+    response['HX-Redirect'] = reverse('jobs:payroll_dashboard')
+    return response
+
+
+@manager_required
+@require_GET
+def batch_detail_panel(request: HttpRequest, batch_id: int) -> HttpResponse:
+    """
+    Returns the inline detail panel for a single PayoutBatch.
+
+    HTMX inline expand pattern:
+        Clicking a batch row's expand button calls hx-get on this view,
+        targeting the <tr id="batch-detail-{pk}"> slot below that row.
+        A second click on the same button sends the same GET, but the view
+        checks a toggle flag via GET param `?open=1` and returns empty
+        content to collapse.
+
+    GET params:
+        open — '1' if expanding, absent or '0' if collapsing (toggle)
+    """
+    # Collapse: return empty content to clear the detail row.
+    if request.GET.get('open') != '1':
+        return HttpResponse('')
+
+    batch = get_object_or_404(
+        PayoutBatch.objects.select_related('driver', 'created_by'),
+        pk=batch_id,
+    )
+    jobs = (
+        batch.jobs
+        .select_related('claimed_by')
+        .order_by('-claimed_at')
+    )
+
+    return render(request, 'jobs/_batch_detail_panel.html', {
+        'batch':        batch,
+        'jobs':         jobs,
+        'batch_status': PayoutBatchStatus,
+    })
+
+
+@manager_required
+@require_POST
+def mark_batch_paid(request: HttpRequest, batch_id: int) -> HttpResponse:
+    """
+    Marks a PENDING PayoutBatch as PAID_OUT (payment confirmed sent).
+
+    Returns the updated batch row partial so HTMX can swap it in-place —
+    the status pill updates from amber to green without a page reload.
+    """
+    batch = get_object_or_404(
+        PayoutBatch.objects.select_related('driver'),
+        pk=batch_id,
+        status=PayoutBatchStatus.PENDING,
+    )
+
+    try:
+        batch.mark_paid(actor=request.user)
+    except Exception as exc:
+        logger.error("mark_batch_paid: Batch #%s: %s", batch_id, exc)
+        return HttpResponse(str(exc), status=409)
+
+    logger.info(
+        "Batch #%s marked PAID_OUT by %s.", batch_id, request.user.username
+    )
+
+    # Return the updated row partial — HTMX swaps it in-place.
+    return render(request, 'jobs/_batch_history_row.html', {
+        'batch':        batch,
+        'batch_status': PayoutBatchStatus,
+        'detail_open':  False,
+    })

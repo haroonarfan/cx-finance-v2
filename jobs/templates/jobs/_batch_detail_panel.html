@@ -1,0 +1,265 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _batch_detail_panel.html  —  Inline batch detail panel
+   ─────────────────────────────────────────────────────────────────────────
+   Rendered inside the <td colspan="8"> of the detail <tr> in the history table.
+   Displayed when the expand button is clicked in _batch_history_row.html.
+
+   Shows:
+     - Snapshot financial summary (immutable values captured at batch creation)
+     - Per-job breakdown table with VAT-aware financials
+     - Collapse button
+
+   Context:
+     batch        — PayoutBatch instance (with .driver prefetched)
+     jobs         — queryset of Jobs in this batch
+     batch_status — PayoutBatchStatus enum
+
+   The "Snapshot" label is deliberate — it reminds the viewer that these
+   totals reflect the commission_rate at batch creation time (commission_rate_snapshot),
+   not the driver's current rate. This distinction is critical for auditability.
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+
+{% load tz %}
+
+<div class="border-t border-fleet-divider bg-fleet-bg/50 animate-slide-in">
+
+  {# ── Panel header ───────────────────────────────────────────────────────── #}
+  <div class="flex items-center justify-between px-5 py-3.5 border-b border-fleet-divider">
+
+    <div class="flex items-center gap-3">
+      <span class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest">
+        Batch #{{ batch.pk }}
+      </span>
+      <span class="text-fleet-divider">·</span>
+      <span class="text-xs font-mono text-fleet-text">
+        {{ batch.driver.display_name }}
+      </span>
+      <span class="text-fleet-divider">·</span>
+      <span class="text-[10px] font-mono text-fleet-muted">
+        {% localtime on %}{{ batch.created_at|date:"d M Y, H:i" }}{% endlocaltime %}
+      </span>
+      {# Commission rate in effect at batch creation — critical audit detail #}
+      <span class="inline-flex items-center gap-1 text-[10px] font-mono
+                   text-fleet-muted border border-fleet-border rounded px-2 py-0.5">
+        <svg class="w-2.5 h-2.5" xmlns="http://www.w3.org/2000/svg"
+             viewBox="0 0 20 20" fill="currentColor">
+          <path fill-rule="evenodd"
+                d="M10 1a.75.75 0 01.75.75v1.5a.75.75 0 01-1.5 0V1.75A.75.75
+                   0 0110 1zM5.05 3.05a.75.75 0 011.06 0l1.062 1.06A.75.75
+                   0 116.11 5.173L5.05 4.11a.75.75 0 010-1.06zM14.95 3.05a.75.75
+                   0 010 1.06L13.89 5.173a.75.75 0 01-1.061-1.061l1.06-1.062a.75.75
+                   0 011.061 0zM3 10a.75.75 0 01.75-.75h1.5a.75.75 0 010 1.5h-1.5A.75.75
+                   0 013 10z" clip-rule="evenodd"/>
+        </svg>
+              Snapshot: {{ batch.commission_rate_snapshot_pct }} commission
+        · {{ batch.vat_flat_rate_snapshot_pct }} FRS
+      </span>
+    </div>
+
+    {# Collapse button #}
+    <button
+      hx-get="{% url 'jobs:batch_detail_panel' batch.pk %}"
+      hx-target="#detail-{{ batch.pk }}"
+      hx-swap="innerHTML"
+      class="inline-flex items-center gap-1.5 text-[11px] font-mono text-fleet-muted
+             hover:text-fleet-text transition-colors px-2 py-1 rounded
+             hover:bg-fleet-elevated"
+    >
+      <svg class="w-3 h-3" xmlns="http://www.w3.org/2000/svg"
+           viewBox="0 0 20 20" fill="currentColor">
+        <path fill-rule="evenodd"
+              d="M14.78 11.78a.75.75 0 01-1.06 0L10 8.06l-3.72 3.72a.75.75
+                 0 01-1.06-1.06l4.25-4.25a.75.75 0 011.06 0l4.25 4.25a.75.75
+                 0 010 1.06z"
+              clip-rule="evenodd"/>
+      </svg>
+      Collapse
+    </button>
+
+  </div>
+
+  {# ── Snapshot financial summary strip ──────────────────────────────────── #}
+  <div class="px-5 py-4 border-b border-fleet-divider overflow-x-auto">
+    <div class="flex items-center justify-between min-w-full w-max gap-6">
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          CX Revenue
+        </p>
+        <p class="font-mono font-600 text-fleet-text text-sm">
+          £{{ batch.total_cx_price|floatformat:2 }}
+        </p>
+      </div>
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          VAT Collected
+        </p>
+        <p class="font-mono font-600 text-fleet-text text-sm">
+          £{{ batch.total_vat_collected|floatformat:2 }}
+        </p>
+      </div>
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          VAT to Govt
+        </p>
+        <p class="font-mono font-600 text-sm" style="color:#ef4444;">
+          −£{{ batch.total_vat_paid_to_govt|floatformat:2 }}
+        </p>
+      </div>
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          VAT Retained
+        </p>
+        <p class="font-mono font-600 text-sm" style="color:#8b5cf6;">
+          £{{ batch.total_vat_retained|floatformat:2 }}
+        </p>
+      </div>
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          Commission
+        </p>
+        <p class="font-mono font-600 text-sm" style="color:#3b82f6;">
+          £{{ batch.total_commission|floatformat:2 }}
+        </p>
+      </div>
+
+      <div>
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          Company Profit
+        </p>
+        <p class="font-mono font-700 text-sm" style="color:#10b981;">
+          £{{ batch.total_company_profit|floatformat:2 }}
+        </p>
+      </div>
+
+      <div class="border-l border-fleet-border pl-3">
+        <p class="text-[9px] font-mono text-fleet-muted uppercase tracking-widest mb-1">
+          Net Payout
+        </p>
+        <p class="font-mono font-700 text-sm text-fleet-amber">
+          £{{ batch.total_net_payout|floatformat:2 }}
+        </p>
+      </div>
+
+    </div>
+  </div>
+
+  {# ── Per-job breakdown table ────────────────────────────────────────────── #}
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead>
+        <tr class="border-b border-fleet-divider bg-fleet-bg/40">
+          <th class="pl-5 px-3 py-2.5 text-left text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Load ID</th>
+          <th class="px-3 py-2.5 text-left text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest">Company</th>
+          <th class="px-3 py-2.5 text-left text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Date</th>
+          <th class="px-3 py-2.5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">CX Price</th>
+          <th class="px-3 py-2.5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">VAT Ret.</th>
+          <th class="px-3 py-2.5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Driver Price</th>
+          <th class="px-3 py-2.5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Commiss.</th>
+          <th class="px-3 py-2.5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Variance</th>
+          <th class="px-3 py-2.5 pr-5 text-right text-[10px] font-mono text-fleet-muted
+                     uppercase tracking-widest whitespace-nowrap">Net Payout</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-fleet-divider">
+        {% for job in jobs %}
+        {% comment %}
+        {# Use batch snapshot rates for per-job display, not live properties,
+           since commission_rate may have changed since the batch was created.
+           We recompute using the snapshotted rates for display accuracy. #}
+        {% endcomment %}
+        {% with snap_comm=job.driver_price|floatformat:2 snap_vat_ret=job.vat_retained snap_variance=job.variance_bonus %}
+        <tr class="hover:bg-fleet-elevated transition-colors">
+          <td class="pl-5 px-3 py-3 font-mono text-fleet-amber text-sm whitespace-nowrap">
+            {{ job.load_id }}
+          </td>
+          <td class="px-3 py-3 text-fleet-text text-sm max-w-[140px] truncate">
+            {{ job.company_name|default:"—" }}
+          </td>
+          <td class="px-3 py-3 font-mono text-fleet-muted text-xs whitespace-nowrap">
+            {% localtime on %}{{ job.claimed_at|date:"d M Y" }}{% endlocaltime %}
+          </td>
+          <td class="px-3 py-3 text-right font-mono text-fleet-muted text-sm whitespace-nowrap">
+            £{{ job.cx_price|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3 text-right font-mono text-sm whitespace-nowrap"
+              style="color:#8b5cf6;">
+            £{{ snap_vat_ret|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3 text-right font-mono text-fleet-text text-sm whitespace-nowrap">
+            £{{ job.driver_price|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3 text-right font-mono text-sm whitespace-nowrap"
+              style="color:#3b82f6;">
+            {# Use snapshot commission rate for display #}
+            £{{ job.commission_revenue|floatformat:2 }}
+            {% comment %}
+            {# Note: actual commission computed from batch snapshot on PayoutBatch,
+               not from the live driver rate. The summary strip above is authoritative. #}
+            {% endcomment %}
+          </td>
+          <td class="px-3 py-3 text-right font-mono text-sm whitespace-nowrap">
+            {% if snap_variance > 0 %}
+              <span style="color:#8b5cf6;">£{{ snap_variance|floatformat:2 }}</span>
+            {% else %}
+              <span class="text-fleet-faint">—</span>
+            {% endif %}
+          </td>
+          <td class="px-3 py-3 pr-5 text-right font-mono font-600
+                     text-fleet-amber text-sm whitespace-nowrap">
+            £{{ job.driver_net_payout|floatformat:2 }}
+          </td>
+        </tr>
+        {% endwith %}
+        {% endfor %}
+      </tbody>
+
+      {# Totals row — authoritative values from the batch snapshot #}
+      <tfoot>
+        <tr class="border-t-2 border-fleet-border bg-fleet-elevated">
+          <td colspan="3" class="pl-5 px-3 py-3.5 text-[10px] font-mono
+                                  text-fleet-muted uppercase tracking-widest">
+            {{ jobs|length }} job{{ jobs|length|pluralize }}
+          </td>
+          <td class="px-3 py-3.5 text-right font-mono font-600 text-fleet-text text-sm whitespace-nowrap">
+            £{{ batch.total_cx_price|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
+              style="color:#8b5cf6;">
+            £{{ batch.total_vat_retained|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3.5 text-right font-mono font-600 text-fleet-text text-sm whitespace-nowrap">
+            £{{ batch.total_driver_gross|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
+              style="color:#3b82f6;">
+            £{{ batch.total_commission|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
+              style="color:#8b5cf6;">
+            £{{ batch.total_variance|floatformat:2 }}
+          </td>
+          <td class="px-3 py-3.5 pr-5 text-right font-mono font-700
+                     text-fleet-amber text-sm whitespace-nowrap">
+            £{{ batch.total_net_payout|floatformat:2 }}
+          </td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+
+</div>
