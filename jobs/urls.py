@@ -7,6 +7,10 @@ from . import views
 app_name = 'jobs'
 
 urlpatterns = [
+    # ── Authentication ────────────────────────────────────────────────────────
+    path('login/',     views.login_view,   name='login'),
+    path('logout/',    views.logout_view,  name='logout'),
+
     # ── Driver ──────────────────────────────────────────────────────────────
     path('dashboard/',                    views.driver_dashboard,          name='driver_dashboard'),
     path('claim/',                        views.claim_job,                 name='claim_job'),

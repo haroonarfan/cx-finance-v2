@@ -31,6 +31,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
  
+from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.exceptions import ValidationError
 from django.db.models import Count, DecimalField, ExpressionWrapper, F, Sum, Value
@@ -1207,6 +1208,19 @@ def _date_range_last_month() -> tuple[date, date]:
 def _date_range_this_year() -> tuple[date, date]:
     today = timezone.localdate()
     return today.replace(month=1, day=1), today
+
+
+def _date_range_month_offset(offset: int) -> tuple[date, date]:
+    """Returns the (start_date, end_date) for a month N months in the past."""
+    from calendar import monthrange
+    target_date = timezone.localdate().replace(day=1)
+    
+    # Safely walk backwards month by month (handles year boundaries perfectly)
+    for _ in range(offset):
+        target_date = (target_date - timedelta(days=1)).replace(day=1)
+        
+    last_day = monthrange(target_date.year, target_date.month)[1]
+    return target_date, target_date.replace(day=last_day)
  
  
 def _parse_filter_params(request: HttpRequest) -> dict:
@@ -1227,6 +1241,10 @@ def _parse_filter_params(request: HttpRequest) -> dict:
     # ── Resolve date range ───────────────────────────────────────────────
     if preset == 'last_month':
         date_from, date_to = _date_range_last_month()
+    elif preset == 'month_minus_2':
+        date_from, date_to = _date_range_month_offset(2)
+    elif preset == 'month_minus_3':
+        date_from, date_to = _date_range_month_offset(3)
     elif preset == 'this_year':
         date_from, date_to = _date_range_this_year()
     elif preset == 'custom':
@@ -1477,12 +1495,19 @@ def accounts_dashboard(request: HttpRequest) -> HttpResponse:
  
     metrics = _build_metrics(jobs_qs)
     ledger  = _build_ledger(jobs_qs, filters['driver_id'])
+
+    # Dynamic month labels for the quick-select buttons
+    today = timezone.localdate()
+    m2_date = _date_range_month_offset(2)[0]  # Get the first day of the month 2 months ago
+    m3_date = _date_range_month_offset(3)[0]  # Get the first day of the month 3 months ago
  
     # Date preset choices — passed to the template for the filter bar buttons.
     # Defined here (not in the template) so the label copy is a single source of truth.
     presets = [
         ('this_month', 'This Month'),
         ('last_month', 'Last Month'),
+        ('month_minus_2', m2_date.strftime('%b')),  # e.g. 'Feb'
+        ('month_minus_3', m3_date.strftime('%b')),  # e.g. 'Jan'
         ('this_year',  'This Year'),
         ('custom',     'Custom Range'),
     ]
@@ -1501,4 +1526,117 @@ def accounts_dashboard(request: HttpRequest) -> HttpResponse:
         return render(request, 'jobs/_accounts_data.html', context)
  
     return render(request, 'jobs/accounts_dashboard.html', context)
+ 
+
+ # =============================================================================
+# AUTHENTICATION VIEWS
+# =============================================================================
+ 
+def _dashboard_url_for_user(user) -> str:
+    """
+    Returns the correct post-login redirect URL for a given user.
+ 
+    Role routing:
+        is_staff == True  → manager_queue  (Ops Queue is the manager's home)
+        is_staff == False → driver_dashboard
+ 
+    Centralised here so login_view and any future SSO callback can share
+    the same routing logic without duplication.
+    """
+    from django.urls import reverse
+    if user.is_staff:
+        return reverse('jobs:manager_queue')
+    return reverse('jobs:driver_dashboard')
+ 
+ 
+def login_view(request: HttpRequest) -> HttpResponse:
+    """
+    Custom login view supporting both standard form POST and HTMX POST.
+ 
+    HTMX contract:
+        Request:  hx-post to /login/, hx-target="#login-error"
+        Success:  HttpResponse(status=200) with HX-Redirect header.
+                  HTMX sees the header and triggers a full browser navigation
+                  to the dashboard URL — clean history entry, no SPA weirdness.
+        Failure:  HttpResponse(status=401) with _login_error.html partial.
+                  HTMX swaps the partial into #login-error. The form stays
+                  in place; the user sees the error without a page reload.
+ 
+    Standard POST (no HTMX, e.g. JS disabled):
+        Success:  Standard HttpResponseRedirect to dashboard URL.
+        Failure:  Re-renders login.html with form errors inline.
+ 
+    Already-authenticated users are redirected to their dashboard immediately
+    (GET or POST) — they should never see the login form.
+    """
+    from .forms import FleetAuthForm
+ 
+    # Already logged in — send them home.
+    if request.user.is_authenticated:
+        return redirect(_dashboard_url_for_user(request.user))
+ 
+    is_htmx = bool(request.headers.get('HX-Request'))
+ 
+    if request.method == 'POST':
+        form = FleetAuthForm(request, data=request.POST)
+ 
+        if form.is_valid():
+            user = form.get_user()
+            login(request, user)
+            redirect_url = _dashboard_url_for_user(user)
+ 
+            logger.info(
+                "User %s logged in → redirecting to %s",
+                user.username, redirect_url,
+            )
+ 
+            if is_htmx:
+                # HX-Redirect instructs HTMX to perform a full client-side
+                # navigation. This is intentional — we want a clean page load
+                # at the dashboard, not an innerHTML swap of the login card.
+                response = HttpResponse(status=200)
+                response['HX-Redirect'] = redirect_url
+                return response
+ 
+            return redirect(redirect_url)
+ 
+        # ── Authentication failed ─────────────────────────────────────────
+        logger.warning(
+            "Failed login attempt for username: %r (HTMX=%s)",
+            request.POST.get('username', ''),
+            is_htmx,
+        )
+ 
+        if is_htmx:
+            # Return only the error partial — HTMX swaps it into #login-error.
+            # Status 401 is returned so hx-target-error catches it correctly
+            # (hx-target handles 2xx; hx-target-error handles 4xx/5xx).
+            return render(
+                request,
+                'jobs/_login_error.html',
+                {'form': form},
+                status=200,
+            )
+ 
+        # Standard POST fallback: re-render the full page with errors.
+        return render(request, 'jobs/login.html', {'form': form}, status=401)
+ 
+    # ── GET — render the blank login form ─────────────────────────────────
+    form = FleetAuthForm(request)
+    return render(request, 'jobs/login.html', {'form': form})
+ 
+ 
+def logout_view(request: HttpRequest) -> HttpResponse:
+    """
+    Logs the user out and redirects to the login page.
+ 
+    Accepts both GET and POST (Django's LogoutView requires POST by default
+    in newer versions, but we support both for simplicity during development).
+    The logout link in base.html should use a POST form for CSRF safety in
+    production; GET is acceptable during development.
+    """
+    username = request.user.username if request.user.is_authenticated else 'anonymous'
+    logout(request)
+    logger.info("User %s logged out.", username)
+    return redirect('jobs:login')
  

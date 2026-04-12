@@ -1,0 +1,41 @@
+{% comment %}
+{# ─────────────────────────────────────────────────────────────────────────
+   _login_error.html  —  Login failure error partial
+   ─────────────────────────────────────────────────────────────────────────
+   Returned by login_view with HTTP 401 when credentials are invalid.
+   HTMX swaps this into #login-error via hx-target-error.
+
+   Deliberately minimal: a single alert box. Django's AuthenticationForm
+   non_field_errors() contains the specific message (e.g. "Please enter a
+   correct username and password."). We render the first error only — the
+   form never produces more than one non-field error on a failed auth.
+
+   Context:
+     form — FleetAuthForm instance with validation errors populated
+   ───────────────────────────────────────────────────────────────────────── #}
+{% endcomment %}
+<div id="login-error"
+     role="alert"
+     aria-live="assertive"
+     class="flex items-start gap-3 rounded-lg border border-red-500/30
+            bg-red-500/10 px-4 py-3 animate-fade-in">
+
+  {# Lock icon — reinforces "authentication failed" without needing copy #}
+  <svg class="flex-shrink-0 mt-0.5 w-4 h-4 text-red-400"
+       xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor">
+    <path fill-rule="evenodd"
+          d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0
+             002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0
+             0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z"
+          clip-rule="evenodd"/>
+  </svg>
+
+  <p class="text-sm text-red-300 leading-snug">
+    {% for error in form.non_field_errors %}
+      {{ error }}{% if not forloop.last %} {% endif %}
+    {% empty %}
+      Invalid username or password. Please try again.
+    {% endfor %}
+  </p>
+
+</div>

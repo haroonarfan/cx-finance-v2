@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign In — FleetOps V2</title>
+
+  {# ── Fonts — identical to base.html ──────────────────────────────────── #}
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600&family=DM+Mono:wght@400;500&display=swap"
+        rel="stylesheet" />
+
+  {# ── Tailwind CDN — identical config to base.html ─────────────────────── #}
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans:    ['DM Sans',  'sans-serif'],
+            display: ['Sora',     'sans-serif'],
+            mono:    ['DM Mono',  'monospace'],
+          },
+          colors: {
+            fleet: {
+              bg:       '#0b1120',
+              surface:  '#131c2e',
+              elevated: '#1a2540',
+              border:   '#1e3a5f',
+              divider:  '#162035',
+              amber:    '#f59e0b',
+              amberDim: '#92610a',
+              text:     '#e2e8f0',
+              muted:    '#64748b',
+              faint:    '#334155',
+            },
+          },
+          animation: {
+            'fade-in':   'fadeIn  0.25s ease both',
+            'slide-up':  'slideUp 0.4s cubic-bezier(0.16,1,0.3,1) both',
+          },
+          keyframes: {
+            fadeIn:  { '0%': { opacity: '0' },
+                       '100%': { opacity: '1' } },
+            slideUp: { '0%': { opacity: '0', transform: 'translateY(16px)' },
+                       '100%': { opacity: '1', transform: 'translateY(0)' } },
+          },
+        },
+      },
+    };
+  </script>
+
+  {# ── HTMX ─────────────────────────────────────────────────────────────── #}
+  <script src="https://unpkg.com/htmx.org@1.9.12"
+          crossorigin="anonymous" defer></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      background-color: #0b1120;
+      color: #e2e8f0;
+      font-family: 'DM Sans', sans-serif;
+      min-height: 100vh;
+      /* Dot-grid background — matches the rest of the app */
+      background-image: radial-gradient(rgba(30,58,95,0.5) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar       { width: 6px; }
+    ::-webkit-scrollbar-track { background: #0b1120; }
+    ::-webkit-scrollbar-thumb { background: #1e3a5f; border-radius: 3px; }
+
+    /* HTMX loading indicator */
+    #htmx-indicator {
+      opacity: 0;
+      transition: opacity 200ms;
+      pointer-events: none;
+    }
+    .htmx-request #htmx-indicator { opacity: 1; }
+  </style>
+</head>
+
+<body class="h-full antialiased flex flex-col items-center justify-center
+             px-4 py-12 min-h-screen">
+
+  {# ── Ambient glow behind the card — subtle depth ──────────────────────── #}
+  <div class="pointer-events-none fixed inset-0 flex items-center justify-center
+              overflow-hidden" aria-hidden="true">
+    <div class="w-[600px] h-[400px] rounded-full opacity-[0.035]"
+         style="background: radial-gradient(ellipse at center, #f59e0b 0%, transparent 70%);
+                filter: blur(60px);">
+    </div>
+  </div>
+
+  {# ── Login card ───────────────────────────────────────────────────────── #}
+  <div class="w-full max-w-sm animate-slide-up relative">
+
+    {# ── Card header ─────────────────────────────────────────────────────── #}
+    <div class="text-center mb-8">
+      {# Logo mark #}
+      <div class="inline-flex items-center justify-center w-12 h-12 rounded-xl
+                  bg-fleet-amber mb-4">
+        <svg width="24" height="24" viewBox="0 0 28 28" fill="none"
+             xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M5 18.5h2.5l1.5-6h8l2 4H21a2 2 0 0 1 0 4H7a2 2 0 0 1-2-2v-.5z"
+                fill="#0b1120"/>
+          <circle cx="9.5"  cy="20.5" r="1.5" fill="#f59e0b"/>
+          <circle cx="18.5" cy="20.5" r="1.5" fill="#f59e0b"/>
+        </svg>
+      </div>
+
+      <h1 class="font-display font-700 text-2xl text-fleet-text tracking-tight">
+        Fleet<span class="text-fleet-amber">Ops</span>
+        <span class="text-fleet-muted font-400 text-sm ml-1">V2</span>
+      </h1>
+      <p class="text-sm text-fleet-muted mt-1.5 font-mono">
+        Sign in to continue
+      </p>
+    </div>
+    {% comment %}
+    {# ── Form card ─────────────────────────────────────────────────────────
+         A single surface card. No outer border with inner card — one clean
+         layer, consistent with the ops queue and driver dashboard card style.
+    #}
+    {% endcomment %}
+    <div class="rounded-2xl border border-fleet-border bg-fleet-surface
+                shadow-[0_1px_3px_0_rgba(0,0,0,0.4),0_0_0_1px_rgba(30,58,95,0.6)]
+                overflow-hidden">
+
+      {# Top amber accent line — signature design element, 2px rule #}
+      <div class="h-0.5 w-full bg-fleet-amber"></div>
+
+      <div class="px-6 py-7">
+        {% comment %}
+        {# ── Error slot ───────────────────────────────────────────────────
+             Empty div on initial load. HTMX swaps _login_error.html here
+             on 401. On re-render (no-JS fallback), Django includes form
+             errors below in the standard flow.
+        #}
+        {% endcomment %}
+        <div id="login-error" class="mb-4 empty:hidden" aria-live="assertive">
+          {# Non-HTMX fallback: render errors on full page re-render #}
+          {% if form.non_field_errors %}
+            {% include "jobs/_login_error.html" %}
+          {% endif %}
+        </div>
+        {% comment %}
+        {# ── HTMX-enhanced login form ────────────────────────────────────
+             hx-post          → POSTs to login_view
+             hx-target        → on 2xx, HTMX sees HX-Redirect and navigates
+                                (hx-target is required but effectively unused
+                                on redirect responses — body is empty)
+             hx-target-error  → on 4xx (401), swaps _login_error.html into
+                                the error slot above
+             hx-indicator     → local spinner inside the submit button
+                                (not the global nav spinner — there is no nav
+                                on this page)
+             hx-disabled-elt  → disables button during in-flight request
+        #}
+        {% endcomment %}
+        <form
+          hx-post="{% url 'jobs:login' %}"
+          hx-target="#login-error"
+          hx-swap="outerHTML"
+          hx-indicator="#submit-spinner"
+          hx-disabled-elt="#submit-btn"
+          novalidate
+        >
+          {% csrf_token %}
+
+          <div class="space-y-4">
+
+            {# ── Username ──────────────────────────────────────────────── #}
+            <div>
+              <label for="{{ form.username.id_for_label }}"
+                     class="block text-[10px] font-mono text-fleet-muted
+                            uppercase tracking-widest mb-1.5">
+                Username
+              </label>
+              {{ form.username }}
+              {% if form.username.errors %}
+                <p class="mt-1 text-xs text-red-400 font-mono">
+                  {{ form.username.errors.0 }}
+                </p>
+              {% endif %}
+            </div>
+
+            {# ── Password ──────────────────────────────────────────────── #}
+            <div>
+              <label for="{{ form.password.id_for_label }}"
+                     class="block text-[10px] font-mono text-fleet-muted
+                            uppercase tracking-widest mb-1.5">
+                Password
+              </label>
+              {{ form.password }}
+              {% if form.password.errors %}
+                <p class="mt-1 text-xs text-red-400 font-mono">
+                  {{ form.password.errors.0 }}
+                </p>
+              {% endif %}
+            </div>
+
+          </div>
+
+          {# ── Submit ──────────────────────────────────────────────────── #}
+          <button
+            id="submit-btn"
+            type="submit"
+            class="mt-6 w-full inline-flex items-center justify-center gap-2
+                   px-5 py-2.5 rounded-lg bg-fleet-amber text-fleet-bg
+                   font-display font-600 text-sm
+                   hover:bg-fleet-amberDim active:scale-[0.98]
+                   transition-all duration-150
+                   focus:outline-none focus:ring-2 focus:ring-fleet-amber/50
+                   disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {# Inline spinner — shown only during HTMX request #}
+            <svg id="submit-spinner"
+                 class="htmx-indicator w-4 h-4 animate-spin"
+                 xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10"
+                      stroke="currentColor" stroke-width="4"/>
+              <path class="opacity-75" fill="currentColor"
+                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+            </svg>
+
+            {# Arrow icon — shown when not loading #}
+            <svg class="htmx-indicator-hide w-4 h-4" xmlns="http://www.w3.org/2000/svg"
+                 viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd"
+                    d="M3 10a.75.75 0 01.75-.75h10.638L10.23 5.29a.75.75 0
+                       111.04-1.08l5.5 5.25a.75.75 0 010 1.08l-5.5 5.25a.75.75
+                       0 11-1.04-1.08l4.158-3.96H3.75A.75.75 0 013 10z"
+                    clip-rule="evenodd"/>
+            </svg>
+
+            Sign In
+          </button>
+
+        </form>
+
+      </div>
+    </div>
+
+    {# ── Footer note — internal tool labelling ───────────────────────────── #}
+    <p class="text-center text-[11px] font-mono text-fleet-faint mt-6">
+      FleetOps V2 · Internal use only
+    </p>
+
+  </div>
+  {% comment %}
+  {# ── Spinner icon swap CSS ────────────────────────────────────────────── #}
+  {# The inline spinner (htmx-indicator) and the arrow icon (htmx-indicator-hide)
+     swap visibility during requests. htmx-indicator uses the standard HTMX
+     class, but htmx-indicator-hide needs a small custom rule since HTMX doesn't
+     provide a "hide when loading" utility class out of the box. #}
+  {% endcomment %}
+  <style>
+    .htmx-indicator-hide { display: inline-block; }
+    .htmx-request .htmx-indicator-hide { display: none; }
+  </style>
+
+</body>
+</html>

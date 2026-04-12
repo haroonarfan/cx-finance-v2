@@ -124,3 +124,9 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+
+
+# ── Authentication ────────────────────────────────────────────────────────────
+LOGIN_URL           = 'jobs:login'         # Where @login_required redirects unauthenticated users
+LOGIN_REDIRECT_URL  = 'jobs:login'         # Unused — our login_view does its own routing
+LOGOUT_REDIRECT_URL = 'jobs:login'         # Fallback if Django's logout view is ever called directly

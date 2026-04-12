@@ -75,14 +75,16 @@
   </div>
 
   {# ── C1: Driver Net Payout ───────────────────────────────────────────── #}
-  <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card p-4">
-    <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-2">
+  <div class="rounded-xl border shadow-card p-4
+              border-amber-500/30 bg-amber-500/5">
+    <p class="text-[10px] font-mono text-amber-400/80 uppercase tracking-widest mb-2">
       Driver Net Payout
     </p>
-    <p class="font-mono font-700 text-2xl text-fleet-text leading-none mb-1">
+    <p class="font-mono font-700 text-2xl leading-none mb-1"
+       style="color: #f59e0b;">
       £{{ metrics.driver_net_payout|floatformat:2 }}
     </p>
-    <p class="text-[11px] text-fleet-muted font-mono">
+    <p class="text-[11px] font-mono text-amber-400/60">
       after {{ metrics.commission_rate_pct }}% commission
     </p>
   </div>
@@ -150,22 +152,22 @@
   </div>
 
   {# Driver Gross (for reference) #}
-  <div class="rounded-xl border border-fleet-border bg-fleet-surface shadow-card
-              p-4 flex items-start justify-between gap-3">
+  <div class="rounded-xl border shadow-card p-4 flex items-start justify-between gap-3
+              border-blue-500/30 bg-blue-500/5">
     <div>
-      <p class="text-[10px] font-mono text-fleet-muted uppercase tracking-widest mb-1.5">
+      <p class="text-[10px] font-mono text-blue-400/80 uppercase tracking-widest mb-1.5">
         Driver Gross
       </p>
-      <p class="font-mono font-600 text-xl text-fleet-text">
+      <p class="font-mono font-600 text-xl" style="color: rgb(147 197 253 / var(--tw-text-opacity, 1));">
         £{{ metrics.total_driver_price|floatformat:2 }}
       </p>
-      <p class="text-[10px] font-mono text-fleet-muted mt-1">
+      <p class="text-[10px] font-mono text-blue-400/60 mt-1">
         total asked before commission
       </p>
     </div>
-    <div class="flex-shrink-0 w-8 h-8 rounded-lg bg-fleet-elevated
-                border border-fleet-border flex items-center justify-center mt-0.5">
-      <svg class="w-4 h-4 text-fleet-muted" xmlns="http://www.w3.org/2000/svg"
+    <div class="flex-shrink-0 w-8 h-8 rounded-lg bg-blue-500/10
+                border border-blue-500/20 flex items-center justify-center mt-0.5">
+      <svg class="w-4 h-4 text-blue-400" xmlns="http://www.w3.org/2000/svg"
            viewBox="0 0 20 20" fill="currentColor">
         <path d="M10 9a3 3 0 100-6 3 3 0 000 6zM6 8a2 2 0 11-4 0 2 2 0 014
                  0zM1.49 15.326a.78.78 0 01-.358-.442 3 3 0 014.308-3.516
@@ -425,53 +427,31 @@
       <table class="w-full text-sm">
         <thead>
           <tr class="border-b border-fleet-divider">
-            <th class="px-5 py-3 text-left text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Load ID
-            </th>
-            <th class="px-4 py-3 text-left text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Company
-            </th>
-            <th class="px-4 py-3 text-left text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Date
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              CX Rate
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Driver Price
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Commission
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Variance
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Net Payout
-            </th>
-            <th class="px-4 py-3 text-right text-[10px] font-mono text-fleet-muted
-                       uppercase tracking-widest whitespace-nowrap">
-              Profit
-            </th>
+            <th class="px-5 py-3 text-left text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Load ID</th>
+            <th class="px-4 py-3 text-left text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Company</th>
+            <th class="px-4 py-3 text-left text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Date</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">CX Rate</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Driver Price</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Commission</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Variance</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Profit</th>
+            <th class="px-4 py-3 text-right text-[10px] font-mono 
+            text-fleet-muted uppercase tracking-widest whitespace-nowrap">Net Payout</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-fleet-divider">
           {% for row in ledger_rows %}
           <tr class="hover:bg-fleet-elevated transition-colors">
-            <td class="px-5 py-3 font-mono text-fleet-amber text-sm whitespace-nowrap">
-              {{ row.load_id }}
-            </td>
-            <td class="px-4 py-3 text-fleet-text text-sm max-w-[180px] truncate">
-              {{ row.company_name }}
-            </td>
+            <td class="px-5 py-3 font-mono text-fleet-amber text-sm whitespace-nowrap">{{ row.load_id }}</td>
+            <td class="px-4 py-3 text-fleet-text text-sm max-w-[180px] truncate">{{ row.company_name }}</td>
             <td class="px-4 py-3 font-mono text-fleet-muted text-xs whitespace-nowrap">
               {% localtime on %}{{ row.claimed_at|date:"d M Y" }}{% endlocaltime %}
             </td>
@@ -481,8 +461,7 @@
             <td class="px-4 py-3 text-right font-mono text-fleet-text text-sm whitespace-nowrap">
               £{{ row.driver_price|floatformat:2 }}
             </td>
-            <td class="px-4 py-3 text-right font-mono text-sm whitespace-nowrap"
-                style="color: #3b82f6;">
+            <td class="px-4 py-3 text-right font-mono text-sm whitespace-nowrap" style="color: #3b82f6;">
               £{{ row.commission|floatformat:2 }}
             </td>
             <td class="px-4 py-3 text-right font-mono text-sm whitespace-nowrap">
@@ -492,44 +471,44 @@
                 <span class="text-fleet-faint">—</span>
               {% endif %}
             </td>
-            <td class="px-4 py-3 text-right font-mono font-600 text-sm whitespace-nowrap"
-                style="color: #f59e0b;">
-              £{{ row.net_payout|floatformat:2 }}
-            </td>
-            <td class="px-4 py-3 text-right font-mono font-600 text-sm whitespace-nowrap"
-                style="color: #10b981;">
+            <td class="px-4 py-3 text-right font-mono font-600 text-sm whitespace-nowrap" style="color: #10b981;">
               £{{ row.profit|floatformat:2 }}
+            </td>
+            <td class="px-4 py-3 text-right font-mono font-600 text-sm whitespace-nowrap" style="color: #f59e0b;">
+              £{{ row.net_payout|floatformat:2 }}
             </td>
           </tr>
           {% endfor %}
         </tbody>
         <tfoot>
           <tr class="border-t-2 border-fleet-border bg-fleet-elevated">
-            <td colspan="5" class="px-5 py-3.5 text-[10px] font-mono
-                                   text-fleet-muted uppercase tracking-widest">
+            <td colspan="3" class="px-5 py-3.5 text-[10px] font-mono text-fleet-muted uppercase tracking-widest">
               Totals · {{ metrics.total_jobs }} job{{ metrics.total_jobs|pluralize }}
             </td>
-            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
-                style="color: #3b82f6;">
+            <td class="px-4 py-3.5 text-right font-mono font-600 text-fleet-muted text-sm whitespace-nowrap">
+              £{{ metrics.total_cx_price|floatformat:2 }}
+            </td>
+            <td class="px-4 py-3.5 text-right font-mono font-600 text-fleet-text text-sm whitespace-nowrap">
+              £{{ metrics.total_driver_price|floatformat:2 }}
+            </td>
+            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap" style="color: #3b82f6;">
               £{{ metrics.commission_revenue|floatformat:2 }}
             </td>
-            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
-                style="color: #8b5cf6;">
+            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap" style="color: #8b5cf6;">
               £{{ metrics.variance_bonus|floatformat:2 }}
             </td>
-            <td class="px-4 py-3.5 text-right font-mono font-700 text-sm whitespace-nowrap"
-                style="color: #f59e0b;">
-              £{{ metrics.driver_net_payout|floatformat:2 }}
-            </td>
-            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap"
-                style="color: #10b981;">
+            <td class="px-4 py-3.5 text-right font-mono font-600 text-sm whitespace-nowrap" style="color: #10b981;">
               £{{ metrics.total_gross_profit|floatformat:2 }}
+            </td>
+            <td class="px-4 py-3.5 text-right font-mono font-700 text-sm whitespace-nowrap" style="color: #f59e0b;">
+              £{{ metrics.driver_net_payout|floatformat:2 }}
             </td>
           </tr>
         </tfoot>
       </table>
     </div>
     {% endif %}
+    
 
   {% else %}
     {# ── Zero-data state ─────────────────────────────────────────────────── #}
@@ -557,4 +536,43 @@
     </div>
   {% endif %}
 
+</div>
+
+{# ── OUT-OF-BAND DOM SYNC ──────────────────────────────────────────────── #}
+{% comment %}
+   When a user clicks a driver's name in the ledger, HTMX swaps this partial.
+   Because the <select> dropdown lives outside this partial, we use this 
+   script to reach up and sync the dropdown's visual state automatically.
+{% endcomment %}
+<script>
+  (function() {
+    var driverSelect = document.getElementById('driver_id');
+    if (driverSelect) {
+      driverSelect.value = "{{ filters.driver_id|default:'' }}";
+    }
+  })();
+</script>
+
+{# ── OUT-OF-BAND DOM SYNC (Period Label) ───────────────────────────────── #}
+{% comment %} 
+   Updates the date range label in the top page header. Because the header 
+   lives outside the #accounts-data target, we use hx-swap-oob="true" to 
+   tell HTMX to reach up and replace it out-of-band.
+{% endcomment %}
+<div id="period-label" hx-swap-oob="true"
+     class="flex items-center gap-2 px-3 py-1.5 rounded-lg
+            border border-fleet-border bg-fleet-surface self-start sm:self-auto">
+  <svg class="w-3.5 h-3.5 text-fleet-muted flex-shrink-0" xmlns="http://www.w3.org/2000/svg"
+       viewBox="0 0 20 20" fill="currentColor">
+    <path fill-rule="evenodd" d="M5.75 2a.75.75 0 01.75.75V4h7V2.75a.75.75 0 011.5
+          0V4h.25A2.75 2.75 0 0118 6.75v8.5A2.75 2.75 0 0115.25 18H4.75A2.75 2.75 0
+          012 15.25v-8.5A2.75 2.75 0 014.75 4H5V2.75A.75.75 0 015.75 2zm-1 5.5c-.69
+          0-1.25.56-1.25 1.25v6.5c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56
+          1.25-1.25v-6.5c0-.69-.56-1.25-1.25-1.25H4.75z" clip-rule="evenodd"/>
+  </svg>
+  <span class="text-xs font-mono text-fleet-muted">
+    {% localtime on %}
+      {{ filters.date_from|date:"d M Y" }} &rarr; {{ filters.date_to|date:"d M Y" }}
+    {% endlocaltime %}
+  </span>
 </div>
